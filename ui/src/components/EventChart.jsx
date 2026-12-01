@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Line,
-  LineChart,
+  Area,
+  ComposedChart,
   ReferenceDot,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis
 } from "recharts";
+import { SquareDot } from "./ChartDot.jsx";
 import {
   bucketEvents,
   EVENT_DEFAULT_PERIOD,
@@ -157,7 +158,7 @@ export default function EventChart({ request }) {
   else if (total === 0)
     overlay = points.length
       ? "No market events in this window"
-      : "Waiting for the first market frame";
+      : "No signal — waiting for the first market frame";
 
   const peakLabel = peak
     ? `${days > 1 ? `${day(peak.t)} ` : ""}${rangeLabel(peak.t, frame.ms)}`
@@ -229,7 +230,15 @@ export default function EventChart({ request }) {
           <ResponsiveContainer width="100%" height="100%">
             {/* Right margin keeps the `d/M HH:00` label on the last tick from
                 being clipped at the plot edge. */}
-            <LineChart data={data} margin={{ top: 8, right: 38, left: 0, bottom: 0 }}>
+            <ComposedChart data={data} margin={{ top: 8, right: 38, left: 0, bottom: 0 }}>
+              {/* 8-bit fill: a 2px checker instead of a smooth gradient wash.
+                  The line steps between buckets because a bucket count holds
+                  for its whole window — a slope would invent movement. */}
+              <defs>
+                <pattern id="event-dither" width="4" height="4" patternUnits="userSpaceOnUse">
+                  <rect width="2" height="2" fill="#ff6bcb" fillOpacity="0.5" />
+                </pattern>
+              </defs>
               <XAxis
                 dataKey="t"
                 type="number"
@@ -253,27 +262,29 @@ export default function EventChart({ request }) {
                 cursor={{ stroke: "#ff6bcb", strokeOpacity: 0.35, strokeDasharray: "3 4" }}
                 wrapperStyle={{ outline: "none" }}
               />
-              <Line
-                type="linear"
+              <Area
+                type="stepAfter"
                 dataKey="n"
                 stroke="#ff6bcb"
-                strokeWidth={1.7}
+                strokeWidth={2}
+                fill="url(#event-dither)"
+                fillOpacity={1}
                 dot={false}
                 isAnimationActive={false}
-                activeDot={{ r: 3, fill: "#ffd23f", stroke: "#080617", strokeWidth: 2 }}
+                activeDot={<SquareDot fill="#ffd23f" size={7} />}
               />
               {busiest != null && peak?.n > 0 ? (
                 <ReferenceDot
                   x={busiest}
                   y={peak.n}
-                  r={3.5}
                   fill="#ffd23f"
                   stroke="#080617"
                   strokeWidth={2}
+                  shape={<SquareDot fill="#ffd23f" size={7} />}
                   ifOverflow="extendDomain"
                 />
               ) : null}
-            </LineChart>
+            </ComposedChart>
           </ResponsiveContainer>
         </div>
       </div>

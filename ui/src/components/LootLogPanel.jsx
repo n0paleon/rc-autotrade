@@ -238,7 +238,7 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
 
   return (
     <>
-    <section className="panel flex h-[clamp(17rem,52dvh,24rem)] min-w-0 flex-col max-lg:order-2 md:h-[380px] lg:col-start-1 lg:row-start-1" data-accent="gold">
+    <section className="panel flex h-[clamp(17rem,52dvh,24rem)] min-w-0 flex-col max-lg:order-1 md:h-[380px] lg:col-start-1 lg:row-start-1" data-accent="gold">
       <div className="panel-head shrink-0 flex-wrap gap-y-2">
         <h2 className="panel-title">
           <Icon name="i-coin" className="h-4 w-4 text-gold" /> Loot log

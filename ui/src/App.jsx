@@ -59,7 +59,7 @@ const MemoReportPanel = memo(ReportPanel);
 const MemoTargetsPanel = memo(TargetsPanel);
 
 function Dashboard({ worker, notify, toasts, dismissToast }) {
-  const { snapshot, logs, logCount, status, latency } = worker;
+  const { snapshot, logs, logCount, status, latency, shadowSignals } = worker;
   const [tab, setTab] = useState("feed");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
@@ -315,63 +315,70 @@ function Dashboard({ worker, notify, toasts, dismissToast }) {
       />
       <Ticker configs={snapshot.configs || []} mock={snapshot.worker?.mock} />
       <div className="deck-enter deck-enter-2 mx-auto w-full max-w-[1600px] px-3 pt-4 sm:px-4 lg:px-6">
-        <Hud snapshot={snapshot} epm={epm} marketEvents={marketEvents} />
+        <Hud snapshot={snapshot} epm={epm} marketEvents={marketEvents} signals={shadowSignals} />
       </div>
-      <div className="deck-enter deck-enter-3 mx-auto mt-4 w-full max-w-[1600px] px-3 sm:px-4 lg:px-6">
-        <InsightTabs
-          request={worker.request}
-          configs={snapshot.configs || []}
-          notify={notify}
-          onEdit={openTargetModal}
-          onDeploy={deployFromActivity}
-        />
+      {/* On a phone the market-intelligence tabs are the third thing to read,
+          not the second: they sat between the HUD and the working panels, so
+          the loot log only started after a full chart. Below `lg` the deck
+          reorders to working panels first; from `lg` the tabs keep their place
+          above the grid. */}
+      <div className="deck-enter deck-enter-3 mx-auto mt-4 flex w-full max-w-[1600px] flex-col gap-4 px-3 sm:px-4 lg:px-6">
+        <div className="order-2 min-w-0 lg:order-1">
+          <InsightTabs
+            request={worker.request}
+            configs={snapshot.configs || []}
+            notify={notify}
+            onEdit={openTargetModal}
+            onDeploy={deployFromActivity}
+          />
+        </div>
+        <main id="deck-main" tabIndex={-1} className="order-1 grid w-full scroll-mt-28 gap-4 pb-10 lg:order-2 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start xl:grid-cols-[minmax(0,1fr)_380px]">
+          <MemoLootLog
+            history={snapshot.history || []}
+            historyTotal={snapshot.historyTotal}
+            historyRevision={worker.historyRevision}
+            onReset={resetStats}
+            request={worker.request}
+            onMonitor={openMonitor}
+            recentAvg={recentAvg}
+            recentOrders={recentOrders}
+          />
+          <MemoReportPanel report={snapshot.report} notify={notify} />
+          <MemoTargetsPanel
+            configs={snapshot.configs || []}
+            reportByItem={reportByItem}
+            search={search}
+            typeFilter={typeFilter}
+            statusFilter={statusFilter}
+            onSearch={setSearch}
+            onTypeFilter={setTypeFilter}
+            onStatusFilter={setStatusFilter}
+            onAdd={addTargetModal}
+            onEdit={openTargetModal}
+            onDelete={deleteTarget}
+            onToggle={toggleTarget}
+            notify={notify}
+            request={worker.request}
+          />
+          <SidePanel
+            tab={tab}
+            setTab={setTab}
+            snapshot={snapshot}
+            logs={logs}
+            feedEpm={feedEpm}
+            worker={worker}
+            notify={notify}
+            onEditSession={() => setModal({ type: "session" })}
+            onBridge={() => setModal({ type: "bridge" })}
+            onClearSession={clearSession}
+            onRotate={rotateKey}
+            onReset={resetStats}
+            onBackup={() => setModal({ type: "backup" })}
+            baseUrl={baseUrl}
+            onSetMode={setMode}
+          />
+        </main>
       </div>
-      <main id="deck-main" tabIndex={-1} className="deck-enter deck-enter-3 mx-auto mt-4 grid w-full max-w-[1600px] scroll-mt-28 gap-4 px-3 pb-10 sm:px-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:px-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <MemoLootLog
-          history={snapshot.history || []}
-          historyTotal={snapshot.historyTotal}
-          historyRevision={worker.historyRevision}
-          onReset={resetStats}
-          request={worker.request}
-          onMonitor={openMonitor}
-          recentAvg={recentAvg}
-          recentOrders={recentOrders}
-        />
-        <MemoReportPanel report={snapshot.report} notify={notify} />
-        <MemoTargetsPanel
-          configs={snapshot.configs || []}
-          reportByItem={reportByItem}
-          search={search}
-          typeFilter={typeFilter}
-          statusFilter={statusFilter}
-          onSearch={setSearch}
-          onTypeFilter={setTypeFilter}
-          onStatusFilter={setStatusFilter}
-          onAdd={addTargetModal}
-          onEdit={openTargetModal}
-          onDelete={deleteTarget}
-          onToggle={toggleTarget}
-          notify={notify}
-          request={worker.request}
-        />
-        <SidePanel
-          tab={tab}
-          setTab={setTab}
-          snapshot={snapshot}
-          logs={logs}
-          feedEpm={feedEpm}
-          worker={worker}
-          notify={notify}
-          onEditSession={() => setModal({ type: "session" })}
-          onBridge={() => setModal({ type: "bridge" })}
-          onClearSession={clearSession}
-          onRotate={rotateKey}
-          onReset={resetStats}
-          onBackup={() => setModal({ type: "backup" })}
-          baseUrl={baseUrl}
-          onSetMode={setMode}
-        />
-      </main>
       <div className="pixel-stripe mt-8" aria-hidden="true" />
       <footer className="border-t-2 border-line bg-night-950/70">
         <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-1 px-3 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] font-mono text-[12px] uppercase tracking-[0.08em] text-faint sm:flex-row sm:items-center sm:justify-between sm:px-4 lg:px-6">

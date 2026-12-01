@@ -10,6 +10,7 @@ import {
   fixedPrice,
   formatInt,
   formatSignedRlt,
+  formatSignedShortRlt,
   isRecent,
   itemTypeLabel,
   itemTypeOf,
@@ -67,6 +68,20 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
     previousState.current = state;
     setStatePulse((value) => value + 1);
   }, [state]);
+  // A shadow signal is the deck's most frequent "something happened" moment, so
+  // it gets one short flash on the card that produced it instead of a toast.
+  // Keyed on the result timestamp: every new dry result is a new flash, and the
+  // flag clears itself so the next signal can re-run the same animation.
+  const [signalFlash, setSignalFlash] = useState(false);
+  const lastSignalAt = useRef(0);
+  useEffect(() => {
+    const result = runtime.lastResult;
+    if (result?.status !== "dry" || !result.at || result.at === lastSignalAt.current) return;
+    lastSignalAt.current = result.at;
+    setSignalFlash(true);
+    const timer = setTimeout(() => setSignalFlash(false), 900);
+    return () => clearTimeout(timer);
+  }, [runtime.lastResult]);
   // Read from the persistent report row when present; runtime counters are a
   // process-local fallback for a target that has no report row yet.
   const stats = successStats(config, product);
@@ -112,6 +127,7 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
     <article
       className={`target-card group overflow-hidden${compact ? " target-card-compact" : ""}`}
       data-state={state}
+      data-signal={signalFlash ? "true" : undefined}
       data-type={itemType}
       data-item-id={config.itemId}
       data-expanded={expanded ? "true" : undefined}
@@ -203,8 +219,14 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
           </div>
           <div className="bg-night-900/70 px-2 py-1.5 max-[359px]:col-span-2">
             <span className="label">Profit</span>
-            <p className={`mt-0.5 font-mono text-[15px] font-bold leading-none tabular-nums ${profitClass(productProfit)}`}>
-              {formatSignedRlt(productProfit)}
+            {/* Two decimals in the compact row: the six-decimal figure is wider
+                than a third of a phone card and wrapped between the fraction
+                and its last digits. The full value stays in the title. */}
+            <p
+              className={`mt-0.5 whitespace-nowrap font-mono text-[15px] font-bold leading-none tabular-nums ${profitClass(productProfit)}`}
+              title={`${formatSignedRlt(productProfit)} RLT all time`}
+            >
+              {formatSignedShortRlt(productProfit)}
             </p>
           </div>
         </div>
@@ -424,7 +446,7 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
 
 
   return (
-    <section className="panel min-w-0 max-lg:order-1 lg:col-start-1 lg:row-start-3" data-accent="cyan">
+    <section className="panel min-w-0 max-lg:order-2 lg:col-start-1 lg:row-start-3" data-accent="cyan">
       <div className="panel-head flex-wrap gap-y-2">
         <h2 id="target-fleet-title" tabIndex={-1} className="panel-title">
           <Icon name="i-target" className="h-4 w-4 text-info" />
