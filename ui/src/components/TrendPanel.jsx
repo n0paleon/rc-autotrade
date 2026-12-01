@@ -359,7 +359,7 @@ function TrendRow({ row, onEdit }) {
  * need a follow-up. Below-trend targets are the healthy side and get their own
  * tab.
  */
-export default function TrendPanel({ configs, onEdit }) {
+export default function TrendPanel({ configs, onEdit, onSummary }) {
   const [mode, setMode] = useState("above");
   const [limit, setLimit] = useState(TREND_BATCH);
   const [collapsed, setCollapsed] = useCollapsed("trend-watch");
@@ -414,6 +414,12 @@ export default function TrendPanel({ configs, onEdit }) {
   const hasTargets = Array.isArray(configs) && configs.length > 0;
   const current = mode === "above" ? above : mode === "below" ? below : rows;
   const visible = current.slice(0, limit);
+
+  // The insight rail shows how many targets have a trustworthy trend behind the
+  // Trends cartridge; this panel owns that number.
+  useEffect(() => {
+    onSummary?.(rows.length);
+  }, [rows.length, onSummary]);
   const reliable = rows.filter((row) => row.trend.reliable).length;
   /* Color is earned by data: a filter only wears its tone once it has a row
      behind it, so an empty board reads as idle instead of alarming. */

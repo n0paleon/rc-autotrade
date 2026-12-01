@@ -23,6 +23,7 @@ import {
   timezoneOffsetMs
 } from "../lib/price.js";
 import { ModalShell } from "./ModalShell.jsx";
+import { SquareDot } from "./ChartDot.jsx";
 
 /**
  * The card chart is a compact "is this target in range" signal. The detail
@@ -479,13 +480,13 @@ function PriceDetailModal({
                   <ReferenceLine
                     y={targetPrice}
                     stroke={PRO.target}
-                    strokeDasharray="4 4"
-                    strokeWidth={1}
+                    strokeDasharray="2 4"
+                    strokeWidth={1.5}
                   />
                 ) : null}
                 {showBand ? (
                   <Area
-                    type="linear"
+                    type="stepAfter"
                     dataKey={bandDataKey}
                     stroke={showRaw ? color : "none"}
                     strokeOpacity={showRaw ? 0.4 : 0}
@@ -498,23 +499,23 @@ function PriceDetailModal({
                   />
                 ) : null}
                 <Line
-                  type="linear"
+                  type="stepAfter"
                   dataKey="p"
                   stroke={color}
                   strokeWidth={2}
                   isAnimationActive={false}
                   dot={false}
                   connectNulls={false}
-                  activeDot={{ r: 4, fill: color, stroke: "#080c12", strokeWidth: 2 }}
+                  activeDot={<SquareDot fill={color} stroke="#080c12" size={8} />}
                 />
                 {last ? (
                   <ReferenceDot
                     x={last.t}
                     y={last.p}
-                    r={3}
                     fill={color}
                     stroke="#080c12"
                     strokeWidth={2}
+                    shape={<SquareDot fill={color} stroke="#080c12" size={7} />}
                     ifOverflow="extendDomain"
                   />
                 ) : null}
@@ -784,18 +785,19 @@ export default function PriceChart({ history, targetPrice, itemId, request, labe
                   <ReferenceLine
                     y={targetPrice}
                     stroke="#ffd23f"
-                    strokeDasharray="3 4"
-                    strokeOpacity={0.75}
+                    strokeDasharray="2 4"
+                    strokeOpacity={0.85}
+                    strokeWidth={1.5}
                     ifOverflow="extendDomain"
                   />
                 ) : null}
                 <Line
-                  type="linear"
+                  type="stepAfter"
                   dataKey="p"
                   stroke={color}
-                  strokeWidth={1.6}
+                  strokeWidth={2}
                   dot={false}
-                  activeDot={{ r: 3, fill: color, stroke: "#080617", strokeWidth: 2 }}
+                  activeDot={<SquareDot fill={color} size={7} />}
                   isAnimationActive={false}
                   connectNulls={false}
                 />

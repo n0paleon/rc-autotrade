@@ -1,4 +1,7 @@
+import { useRef } from "react";
 import { Icon } from "./ModalShell.jsx";
+import { CollapseToggle } from "./CollapseToggle.jsx";
+import { useCollapsed } from "../lib/hooks.js";
 import {
   fixedPrice,
   formatDate,
@@ -18,6 +21,8 @@ import {
 } from "../lib/report.js";
 
 export function ReportPanel({ report, notify }) {
+  const [collapsed, setCollapsed] = useCollapsed("profit-report");
+  const panelRef = useRef(null);
   const items = report?.items || [];
   const totals = report?.totals || null;
   const since = Number(report?.since);
@@ -62,13 +67,26 @@ export function ReportPanel({ report, notify }) {
   };
 
   return (
-    <section className="panel min-w-0 max-lg:order-3 lg:col-start-1 lg:row-start-2" data-accent="gold">
+    <section
+      ref={panelRef}
+      className={`panel min-w-0 max-lg:order-3 lg:col-start-1 lg:row-start-2 ${collapsed ? "panel-collapsed" : ""}`}
+      data-accent="gold"
+    >
       <div className="panel-head flex-wrap gap-y-2">
-        <h2 className="panel-title">
+        <h2 className="panel-title order-1 min-w-0 grow">
           <Icon name="i-coin" className="h-4 w-4 text-gold" /> Profit by product
           <span className="border-2 border-[#05030f] bg-violet px-1.5 py-0.5 font-mono text-[12px] font-bold text-[#16002e]">{formatInt(items.length)}</span>
         </h2>
-        <div className="flex items-center gap-2">
+        <div className="order-2 shrink-0 sm:order-3">
+          <CollapseToggle
+            expanded={!collapsed}
+            label="profit by product"
+            panelRef={panelRef}
+            controls="profit-report-body"
+            onToggle={() => setCollapsed((value) => !value)}
+          />
+        </div>
+        <div className={`order-3 flex w-full items-center gap-2 sm:order-2 sm:w-auto ${collapsed ? "hidden" : ""}`}>
           <span className="font-mono text-[13px] uppercase tracking-[0.1em] text-faint">
             All time{Number.isFinite(since) && since > 0 ? ` · since ${formatDate(since)}` : ""}
           </span>
@@ -84,6 +102,12 @@ export function ReportPanel({ report, notify }) {
         </div>
       </div>
 
+      <div
+        className="collapse-frame"
+        id="profit-report-body"
+        inert={collapsed || undefined}
+      >
+        <div className="collapse-body">
       {items.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
           <Icon name="i-coin" className="h-6 w-6 text-faint" />
@@ -263,6 +287,8 @@ export function ReportPanel({ report, notify }) {
           </div>
         </>
       )}
+        </div>
+      </div>
     </section>
   );
 }

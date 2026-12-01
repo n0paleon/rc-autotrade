@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./ModalShell.jsx";
 import { LootDetailModal } from "./LootDetailModal.jsx";
-import { useMediaQuery } from "../lib/hooks.js";
+import { CollapseToggle } from "./CollapseToggle.jsx";
+import { useCollapsed, useMediaQuery } from "../lib/hooks.js";
 import {
   fixedPrice,
   formatInt,
@@ -18,6 +19,8 @@ const LOOT_MAX_ROWS = 500;
 const LOOT_SEARCH_DEBOUNCE_MS = 250;
 
 export function LootLog({ history, historyTotal, historyRevision, onReset, request, onMonitor, recentAvg, recentOrders }) {
+  const [collapsed, setCollapsed] = useCollapsed("loot-log");
+  const panelRef = useRef(null);
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -238,9 +241,17 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
 
   return (
     <>
-    <section className="panel flex h-[clamp(17rem,52dvh,24rem)] min-w-0 flex-col max-lg:order-2 md:h-[380px] lg:col-start-1 lg:row-start-1" data-accent="gold">
+    <section
+      ref={panelRef}
+      className={`panel flex min-w-0 flex-col max-lg:order-1 lg:col-start-1 lg:row-start-1 ${
+        collapsed ? "panel-collapsed" : "h-[clamp(17rem,52dvh,24rem)] md:h-[380px]"
+      }`}
+      data-accent="gold"
+    >
       <div className="panel-head shrink-0 flex-wrap gap-y-2">
-        <h2 className="panel-title">
+        {/* `grow`, not `flex-1`: a zero basis would shrink the title below its
+            own text and wrap "LOOT LOG" into two lines beside the controls. */}
+        <h2 className="panel-title order-1 min-w-0 grow">
           <Icon name="i-coin" className="h-4 w-4 text-gold" /> Loot log
           <span
             className="border-2 border-[#05030f] bg-gold px-1.5 py-0.5 font-mono text-[12px] font-bold text-[#1a1000]"
@@ -249,8 +260,19 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
             {formatInt(shown)}{trimmed ? ` / ${formatInt(total)}` : ""}
           </span>
         </h2>
+        {/* On a phone the disclosure sits on the title row; from `sm` it moves
+            to the far right, after the controls it belongs to. */}
+        <div className="order-2 shrink-0 sm:order-4">
+          <CollapseToggle
+            expanded={!collapsed}
+            label="loot log"
+            panelRef={panelRef}
+            controls="loot-log-body"
+            onToggle={() => setCollapsed((value) => !value)}
+          />
+        </div>
         <button
-          className="monitor-counter"
+          className={`monitor-counter order-3 w-full sm:order-2 sm:w-auto ${collapsed ? "hidden" : ""}`}
           type="button"
           onClick={onMonitor}
           aria-haspopup="dialog"
@@ -267,7 +289,7 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
           <b className="monitor-counter-value">{avg == null ? "—" : formatMs(avg)}</b>
           <Icon name="i-chevron" className="monitor-counter-chevron" />
         </button>
-        <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
+        <div className={`order-4 flex w-full flex-wrap items-center gap-2 sm:order-3 sm:w-auto sm:flex-nowrap ${collapsed ? "hidden" : ""}`}>
           <div className="relative min-w-0 flex-1 sm:w-44 sm:flex-none">
             <Icon name="i-search" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
             <input
@@ -311,6 +333,12 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
           </button>
         </div>
       </div>
+      <div
+        className="collapse-frame min-h-0 flex-1"
+        id="loot-log-body"
+        inert={collapsed || undefined}
+      >
+        <div className="collapse-body flex min-h-0 flex-col">
       {entries.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
           <Icon name="i-coin" className="h-6 w-6 text-faint" />
@@ -325,7 +353,7 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
           <ul className="min-h-0 flex-1 divide-y divide-line/40 overflow-y-auto overscroll-contain">
             {entries.map((entry) => (
               <li
-                className={`loot-row flex cursor-pointer items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-night-850/60${isRecent(entry.at, 6000) ? " loot-entry" : ""}`}
+                className={`loot-row flex cursor-pointer items-start justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-night-850/60 ${isRecent(entry.at, 6000) ? "loot-entry" : ""}`}
                 key={entry.id || `${entry.orderId}-${entry.at}`}
                 data-status={entry.status}
                 title={`${entry.note || (entry.orderId ? `order ${entry.orderId}` : "loot entry")} · click for latency details`}
@@ -392,7 +420,7 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
               <tbody className="divide-y divide-line/40">
                 {entries.map((entry) => (
                   <tr
-                    className={`loot-row cursor-pointer transition-colors hover:bg-night-850/60${isRecent(entry.at, 6000) ? " loot-entry" : ""}`}
+                    className={`loot-row cursor-pointer transition-colors hover:bg-night-850/60 ${isRecent(entry.at, 6000) ? "loot-entry" : ""}`}
                     key={entry.id || `${entry.orderId}-${entry.at}`}
                     data-status={entry.status}
                     title={`${entry.note || (entry.orderId ? `order ${entry.orderId}` : "loot entry")} · click for latency details`}
@@ -488,6 +516,8 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
               {loading ? "Loading…" : "Load older"}
             </button>
           ) : null}
+        </div>
+      </div>
         </div>
       </div>
     </section>

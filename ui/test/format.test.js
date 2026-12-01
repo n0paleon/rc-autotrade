@@ -6,6 +6,7 @@ import {
   formatBytes,
   formatPercent,
   formatPreciseMs,
+  formatSignedShortRlt,
   itemTypeLabel,
   itemTypeOf,
   ITEM_TYPE_ORDER,
@@ -179,6 +180,19 @@ test("formats percentages and colors utilization brackets", () => {
   assert.equal(thresholdClass(85, 80, 92), "text-warn");
   assert.equal(thresholdClass(95, 80, 92), "text-danger");
   assert.equal(thresholdClass(undefined, 80, 92), "text-muted");
+});
+
+test("keeps the sign and two decimals in the compact RLT figure", () => {
+  // The compact target row on a phone has room for a short figure, not six
+  // decimals; the sign has to survive because profit and loss read the same
+  // otherwise.
+  assert.equal(formatSignedShortRlt(19.61661), "+19.62");
+  assert.equal(formatSignedShortRlt(-0.140799), "-0.14");
+  assert.equal(formatSignedShortRlt(0), "+0.00");
+  assert.equal(formatSignedShortRlt(0.005), "+0.01");
+  // A missing figure is still a number-shaped placeholder, like the long form.
+  assert.equal(formatSignedShortRlt(undefined), "0.00");
+  assert.equal(formatSignedShortRlt(Number.NaN), "0.00");
 });
 
 test("successStats derives winrate from the profit report row", () => {

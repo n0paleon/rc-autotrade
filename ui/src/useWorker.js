@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { WorkerClient, ApiError } from "./lib/client.js";
 import {
   mergeHistory,
-  fixedPrice,
   formatInt,
   formatSignedRlt,
   normalizeItemId,
@@ -377,6 +376,11 @@ export function useWorker({ notify }) {
   const [busy, setBusy] = useState(false);
   const [connected, setConnected] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
+  // Shadow signals are a client-side tally on purpose: the worker logs a dry
+  // result but does not store it, because nothing was bought. Counting them
+  // here gives the deck a visible record of "would have bought" moments while
+  // shadow mode is armed, without adding a row to the order ledger.
+  const [shadowSignals, setShadowSignals] = useState({ count: 0, lastAt: 0 });
 
   notifyRef.current = notify;
 
@@ -596,11 +600,12 @@ export function useWorker({ notify }) {
             );
             sound.play("error");
           } else if (data.phase === "dry") {
-            notifyRef.current?.(
-              "info",
-              "SHADOW SIGNAL",
-              `${data.label || "ITEM"} ×${formatInt(data.qty)} @ ${fixedPrice(data.unitPrice)} RLT`
-            );
+            // Counted, not toasted: the HUD shows the tally and the target card
+            // flashes. A toast per signal would cover the panel being watched.
+            setShadowSignals((previous) => ({
+              count: previous.count + 1,
+              lastAt: data.at || Date.now()
+            }));
           }
           break;
         }
@@ -1279,6 +1284,7 @@ export function useWorker({ notify }) {
 
   return {
     snapshot,
+    shadowSignals,
     quotes,
     logs,
     logCount,

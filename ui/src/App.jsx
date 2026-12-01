@@ -13,15 +13,19 @@ import { Header, Hud, Ticker } from "./components/Header.jsx";
 import { TargetsPanel } from "./components/TargetsPanel.jsx";
 import { ReportPanel } from "./components/ReportPanel.jsx";
 import { LootLog } from "./components/LootLogPanel.jsx";
-import { InsightTabs, SidePanel, ToastStack } from "./components/DashboardChrome.jsx";
+import { InsightTabs, ScreenRail, SidePanel, ToastStack } from "./components/DashboardChrome.jsx";
 import { useWorker } from "./useWorker.js";
 import { useToasts } from "./useToasts.js";
+import { useStoredChoice } from "./lib/hooks.js";
 import { EVENT_RATE_STALE_MS, modeOf } from "./lib/constants.js";
 import { shortId } from "./lib/format.js";
 import { sound } from "./lib/sound.js";
 
 /** Stable id for the manual-reconnect toast so it can be cleared on recovery. */
 const RECONNECT_TOAST_ID = "reconnect-pending";
+
+/** The screens the phone deck can show, in rail order. */
+const SCREEN_IDS = ["loot", "fleet", "report", "intel", "log"];
 
 /** Smoothed event rate, in events per minute. */
 function useEventRate(count) {
@@ -59,7 +63,10 @@ const MemoReportPanel = memo(ReportPanel);
 const MemoTargetsPanel = memo(TargetsPanel);
 
 function Dashboard({ worker, notify, toasts, dismissToast }) {
-  const { snapshot, logs, logCount, status, latency } = worker;
+  const { snapshot, logs, logCount, status, latency, shadowSignals } = worker;
+  // One panel at a time below `lg`: the stacked deck is several phone screens
+  // of scrolling before the operator reaches the panel they opened the page for.
+  const [screen, setScreen] = useStoredChoice("deck-screen", "loot", SCREEN_IDS);
   const [tab, setTab] = useState("feed");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
@@ -315,63 +322,93 @@ function Dashboard({ worker, notify, toasts, dismissToast }) {
       />
       <Ticker configs={snapshot.configs || []} mock={snapshot.worker?.mock} />
       <div className="deck-enter deck-enter-2 mx-auto w-full max-w-[1600px] px-3 pt-4 sm:px-4 lg:px-6">
-        <Hud snapshot={snapshot} epm={epm} marketEvents={marketEvents} />
+        <Hud snapshot={snapshot} epm={epm} marketEvents={marketEvents} signals={shadowSignals} />
       </div>
-      <div className="deck-enter deck-enter-3 mx-auto mt-4 w-full max-w-[1600px] px-3 sm:px-4 lg:px-6">
-        <InsightTabs
-          request={worker.request}
-          configs={snapshot.configs || []}
-          notify={notify}
-          onEdit={openTargetModal}
-          onDeploy={deployFromActivity}
-        />
+      {/* Its own row, not a child of the HUD: a sticky element can only travel
+          inside its containing block, and the HUD wrapper is one screen tall. */}
+      <div className="sticky top-[3.625rem] z-30 mx-auto w-full max-w-[1600px] bg-night-950 px-3 pt-3 sm:px-4 lg:hidden">
+        <ScreenRail screen={screen} onScreen={setScreen} />
       </div>
-      <main id="deck-main" tabIndex={-1} className="deck-enter deck-enter-3 mx-auto mt-4 grid w-full max-w-[1600px] scroll-mt-28 gap-4 px-3 pb-10 sm:px-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:px-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <MemoLootLog
-          history={snapshot.history || []}
-          historyTotal={snapshot.historyTotal}
-          historyRevision={worker.historyRevision}
-          onReset={resetStats}
-          request={worker.request}
-          onMonitor={openMonitor}
-          recentAvg={recentAvg}
-          recentOrders={recentOrders}
-        />
-        <MemoReportPanel report={snapshot.report} notify={notify} />
-        <MemoTargetsPanel
-          configs={snapshot.configs || []}
-          reportByItem={reportByItem}
-          search={search}
-          typeFilter={typeFilter}
-          statusFilter={statusFilter}
-          onSearch={setSearch}
-          onTypeFilter={setTypeFilter}
-          onStatusFilter={setStatusFilter}
-          onAdd={addTargetModal}
-          onEdit={openTargetModal}
-          onDelete={deleteTarget}
-          onToggle={toggleTarget}
-          notify={notify}
-          request={worker.request}
-        />
-        <SidePanel
-          tab={tab}
-          setTab={setTab}
-          snapshot={snapshot}
-          logs={logs}
-          feedEpm={feedEpm}
-          worker={worker}
-          notify={notify}
-          onEditSession={() => setModal({ type: "session" })}
-          onBridge={() => setModal({ type: "bridge" })}
-          onClearSession={clearSession}
-          onRotate={rotateKey}
-          onReset={resetStats}
-          onBackup={() => setModal({ type: "backup" })}
-          baseUrl={baseUrl}
-          onSetMode={setMode}
-        />
-      </main>
+      {/* On a phone the market-intelligence tabs are the third thing to read,
+          not the second: they sat between the HUD and the working panels, so
+          the loot log only started after a full chart. Below `lg` the deck
+          reorders to working panels first; from `lg` the tabs keep their place
+          above the grid. */}
+      <div className="deck-enter deck-enter-3 relative mx-auto mt-4 flex w-full max-w-[1600px] flex-col gap-4 px-3 sm:px-4 lg:px-6">
+        {/* An inactive screen is laid out but not painted instead of
+            `display:none`: the charts inside it would otherwise measure 0×0 and
+            warn on every market tick they re-render. */}
+        <div className={`order-2 min-w-0 lg:order-1 ${screen === "intel" ? "" : "max-lg:absolute max-lg:inset-x-0 max-lg:h-0 max-lg:overflow-hidden max-lg:invisible"}`}>
+          <InsightTabs
+            request={worker.request}
+            configs={snapshot.configs || []}
+            notify={notify}
+            onEdit={openTargetModal}
+            onDeploy={deployFromActivity}
+          />
+        </div>
+        <main
+          id="deck-main"
+          tabIndex={-1}
+          className="relative order-1 grid w-full scroll-mt-28 gap-4 pb-10 lg:order-2 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start xl:grid-cols-[minmax(0,1fr)_380px]"
+        >
+          {/* One wrapper per screen: a plain block on a phone (hidden unless its
+              screen is lit), `contents` from `lg` so the panel itself stays the
+              grid item and its column placement is untouched. */}
+          <div className={`min-w-0 lg:contents ${screen === "loot" ? "" : "max-lg:absolute max-lg:inset-x-0 max-lg:h-0 max-lg:overflow-hidden max-lg:invisible"}`}>
+            <MemoLootLog
+              history={snapshot.history || []}
+              historyTotal={snapshot.historyTotal}
+              historyRevision={worker.historyRevision}
+              onReset={resetStats}
+              request={worker.request}
+              onMonitor={openMonitor}
+              recentAvg={recentAvg}
+              recentOrders={recentOrders}
+            />
+          </div>
+          <div className={`min-w-0 lg:contents ${screen === "report" ? "" : "max-lg:absolute max-lg:inset-x-0 max-lg:h-0 max-lg:overflow-hidden max-lg:invisible"}`}>
+            <MemoReportPanel report={snapshot.report} notify={notify} />
+          </div>
+          <div className={`min-w-0 lg:contents ${screen === "fleet" ? "" : "max-lg:absolute max-lg:inset-x-0 max-lg:h-0 max-lg:overflow-hidden max-lg:invisible"}`}>
+            <MemoTargetsPanel
+              configs={snapshot.configs || []}
+              reportByItem={reportByItem}
+              search={search}
+              typeFilter={typeFilter}
+              statusFilter={statusFilter}
+              onSearch={setSearch}
+              onTypeFilter={setTypeFilter}
+              onStatusFilter={setStatusFilter}
+              onAdd={addTargetModal}
+              onEdit={openTargetModal}
+              onDelete={deleteTarget}
+              onToggle={toggleTarget}
+              notify={notify}
+              request={worker.request}
+            />
+          </div>
+          <div className={`min-w-0 lg:contents ${screen === "log" ? "" : "max-lg:absolute max-lg:inset-x-0 max-lg:h-0 max-lg:overflow-hidden max-lg:invisible"}`}>
+            <SidePanel
+              tab={tab}
+              setTab={setTab}
+              snapshot={snapshot}
+              logs={logs}
+              feedEpm={feedEpm}
+              worker={worker}
+              notify={notify}
+              onEditSession={() => setModal({ type: "session" })}
+              onBridge={() => setModal({ type: "bridge" })}
+              onClearSession={clearSession}
+              onRotate={rotateKey}
+              onReset={resetStats}
+              onBackup={() => setModal({ type: "backup" })}
+              baseUrl={baseUrl}
+              onSetMode={setMode}
+            />
+          </div>
+        </main>
+      </div>
       <div className="pixel-stripe mt-8" aria-hidden="true" />
       <footer className="border-t-2 border-line bg-night-950/70">
         <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-1 px-3 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] font-mono text-[12px] uppercase tracking-[0.08em] text-faint sm:flex-row sm:items-center sm:justify-between sm:px-4 lg:px-6">

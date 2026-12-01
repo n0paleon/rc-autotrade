@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./ModalShell.jsx";
 import { ItemMonitor } from "./ItemMonitor.jsx";
@@ -7,6 +7,7 @@ import { FeedPanel } from "./FeedPanel.jsx";
 import { LinkPanel } from "./LinkPanel.jsx";
 import { RuntimeConfigPanel } from "./RuntimeConfigPanel.jsx";
 import { tabKeyDown } from "../lib/hooks.js";
+import { formatInt } from "../lib/format.js";
 
 const EventChart = lazy(() => import("./EventChart.jsx"));
 
@@ -24,10 +25,10 @@ function PanelSkeleton({ height = 300 }) {
 }
 
 /** Memoised Suspense boundary: a market tick must not redraw the activity chart. */
-const MemoActivityChart = memo(function ActivityChart({ request }) {
+const MemoActivityChart = memo(function ActivityChart({ request, onSummary }) {
   return (
     <Suspense fallback={<PanelSkeleton height={220} />}>
-      <EventChart request={request} />
+      <EventChart request={request} onSummary={onSummary} />
     </Suspense>
   );
 });
@@ -168,18 +169,66 @@ const INSIGHT_TABS = [
   { id: "trends", label: "Trends", title: "Trend watch" }
 ];
 
+/** The phone's screens. One deck panel is visible at a time below `lg`. */
+const SCREENS = [
+  { id: "loot", label: "Loot" },
+  { id: "fleet", label: "Fleet" },
+  { id: "report", label: "Report" },
+  { id: "intel", label: "Intel" },
+  { id: "log", label: "Log" }
+];
+
+/**
+ * Phone-only screen selector. The deck stacks five full panels on a narrow
+ * viewport, which is several screens of scrolling before the operator reaches
+ * the one they opened the page for; this turns the stack into a cabinet with
+ * one screen lit at a time. Desktop keeps every panel visible.
+ */
+export function ScreenRail({ screen, onScreen }) {
+  return (
+    <div className="screen-rail lg:hidden" role="group" aria-label="Deck screens">
+      {SCREENS.map((item) => (
+        <button
+          key={item.id}
+          className="pixel-tab"
+          type="button"
+          aria-pressed={screen === item.id}
+          onClick={() => onScreen(item.id)}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
  * The three market-intelligence panels answer the same question at different
  * zoom levels, so they share one slot instead of stacking three full-width
  * panels above the working deck. Only the active peer stays mounted, so its
  * polling stops when another tab takes the slot.
+ *
+ * The tab rail hugs its content instead of stretching across the deck: it is a
+ * content selector, and the equal-width version competed with the control rail
+ * beside the feed. Each cartridge carries the count its panel reports, so the
+ * rail says how much is behind a tab before it is opened.
  */
 export function InsightTabs({ request, configs, notify, onEdit, onDeploy }) {
   const [tab, setTab] = useState("market");
+  const [counts, setCounts] = useState({});
+
+  // The panels own their data, so they report their size up instead of the rail
+  // fetching the same numbers a second time.
+  const noteCount = useCallback((id, value) => {
+    setCounts((previous) => (previous[id] === value ? previous : { ...previous, [id]: value }));
+  }, []);
+  const reportMarket = useCallback((value) => noteCount("market", value), [noteCount]);
+  const reportItems = useCallback((value) => noteCount("items", value), [noteCount]);
+  const reportTrends = useCallback((value) => noteCount("trends", value), [noteCount]);
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="tab-rail" role="tablist" aria-label="Market intelligence">
+      <div className="tab-rail tab-rail-fit" role="tablist" aria-label="Market intelligence">
         {INSIGHT_TABS.map((item) => (
           <button
             key={item.id}
@@ -195,6 +244,14 @@ export function InsightTabs({ request, configs, notify, onEdit, onDeploy }) {
             onKeyDown={tabKeyDown}
           >
             {item.label}
+            {/* A dash, not a missing slot: only the open tab is mounted, so the
+                other counts arrive once that panel has read them. */}
+            <span
+              className="tab-count"
+              title={counts[item.id] == null ? "Not read yet — open this tab to count it" : undefined}
+            >
+              {counts[item.id] == null ? "—" : formatInt(counts[item.id])}
+            </span>
           </button>
         ))}
       </div>
@@ -205,9 +262,13 @@ export function InsightTabs({ request, configs, notify, onEdit, onDeploy }) {
         aria-labelledby={`insight-tab-${tab}`}
         className="tab-panel min-w-0"
       >
-        {tab === "market" ? <MemoActivityChart request={request} /> : null}
-        {tab === "items" ? <MemoItemMonitor request={request} notify={notify} onDeploy={onDeploy} /> : null}
-        {tab === "trends" ? <MemoTrendPanel configs={configs} onEdit={onEdit} /> : null}
+        {tab === "market" ? <MemoActivityChart request={request} onSummary={reportMarket} /> : null}
+        {tab === "items" ? (
+          <MemoItemMonitor request={request} notify={notify} onDeploy={onDeploy} onSummary={reportItems} />
+        ) : null}
+        {tab === "trends" ? (
+          <MemoTrendPanel configs={configs} onEdit={onEdit} onSummary={reportTrends} />
+        ) : null}
       </div>
     </div>
   );

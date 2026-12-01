@@ -26,6 +26,8 @@ export function tabKeyDown(event) {
 
 /** Storage key prefix for collapsed panels; the panel id completes it. */
 const COLLAPSE_KEY = "turuc.collapsed.";
+/** Storage key prefix for a remembered view choice; the choice id completes it. */
+const CHOICE_KEY = "turuc.choice.";
 
 /**
  * Remembers whether a panel is collapsed, per browser.
@@ -55,6 +57,36 @@ export function useCollapsed(id, initial = false) {
   }, [collapsed, id]);
 
   return [collapsed, setCollapsed];
+}
+
+/**
+ * A view choice remembered per browser, such as the fleet's display density or
+ * the phone's active screen.
+ *
+ * `allowed` is part of the contract on purpose: a stale value from an older
+ * build (or a hand-edited key) must not leave the deck rendering a view it no
+ * longer knows, so anything outside the list falls back to the default.
+ */
+export function useStoredChoice(id, initial, allowed) {
+  const [value, setValue] = useState(() => {
+    if (typeof window === "undefined") return initial;
+    try {
+      const saved = window.localStorage.getItem(`${CHOICE_KEY}${id}`);
+      return allowed.includes(saved) ? saved : initial;
+    } catch {
+      return initial;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(`${CHOICE_KEY}${id}`, value);
+    } catch {
+      /* storage is unavailable; the choice still applies for this session */
+    }
+  }, [id, value]);
+
+  return [value, setValue];
 }
 
 /**

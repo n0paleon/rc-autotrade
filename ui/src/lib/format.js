@@ -32,6 +32,19 @@ export function formatSignedRlt(value) {
 }
 
 /**
+ * The signed RLT figure at two decimals, for surfaces narrower than a full
+ * six-decimal column can hold: the compact target row on a phone, where
+ * "+19.616610" used to wrap between "19.6166" and "10". The headline figures
+ * (HUD profit, report totals) keep the full precision — this is a layout
+ * fallback, not a new rounding rule for the data.
+ */
+export function formatSignedShortRlt(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "0.00";
+  return `${number >= 0 ? "+" : "-"}${Math.abs(number).toFixed(2)}`;
+}
+
+/**
  * Mirrors `rules::apply_total_price_markup` at display precision: the worker
  * scales the request's `totalPrice` by `1 + pct / 100` and rounds the raw
  * micro-RLT result. The deck only needs the same factor for a preview, so it
