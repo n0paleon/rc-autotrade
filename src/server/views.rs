@@ -69,7 +69,16 @@ impl AppState {
         // `benchmark_samples` returns newest-first, so the Loot Log counter
         // can average the newest 30 orders straight from this slice — no
         // separate time-bounded query is needed any more.
-        let samples = self.read_db.benchmark_samples(benchmark::CAPACITY);
+        // A failed read is logged rather than silently reported as "no orders":
+        // the rest of the snapshot still has to ship.
+        let samples = match self.read_db.benchmark_samples(benchmark::CAPACITY) {
+            Ok(samples) => samples,
+            Err(message) => {
+                self.logger
+                    .warn("benchmark", format!("benchmark read failed: {message}"));
+                Vec::new()
+            }
+        };
         let mut snapshot = benchmark::snapshot(&samples, now);
         snapshot["recent"] = benchmark::recent(&samples, benchmark::RECENT_ORDERS);
         snapshot
@@ -148,7 +157,7 @@ impl AppState {
                 .take(LOOT_LOG_PAGE_SIZE)
                 .map(|entry| entry.lite())
                 .collect::<Vec<_>>(),
-            "historyTotal": store.history_count(),
+            "historyTotal": store.state.history_total,
             "pending": pending,
             "workerTokenPreview": store.state.worker_token_preview,
             "accessKeyPinned": !self.config.worker_token.is_empty(),

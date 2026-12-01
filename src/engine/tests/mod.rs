@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use crate::constants::{LOG_BUFFER_SIZE, ORDER_STATUS_FILLED};
 use crate::engine::{Engine, EngineEvent, OrderIntent, PurchaseOutcome};
 use crate::logger::Logger;
-use crate::model::Target;
+use crate::model::{Mode, Target};
 use crate::store::Store;
 use crate::trend::Point;
 use crate::validation;
@@ -62,6 +62,9 @@ pub(super) fn harness() -> Harness {
     let patch = validation::SettingsPatch {
         delay_per_order: Some(0),
         max_orders_per_minute: Some(60),
+        // A fresh store rehearses; these tests assert the submission path, so
+        // they arm the harness explicitly.
+        mode: Some(Mode::Live),
         ..Default::default()
     };
     store.patch_settings(patch).unwrap();

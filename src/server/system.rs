@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -101,16 +102,30 @@ pub(super) async fn benchmark_history_view(
     // Decoding up to 20k timing rows is not frame-sized work; yield the reactor
     // thread while SQLite and the aggregation run. The replica keeps this off
     // the writer entirely, so an open benchmark chart cannot delay an order.
-    let history = crate::blocking::run({
+    let samples = crate::blocking::run({
         let state = state.clone();
-        let stage = stage.clone();
         move || {
-            let samples =
-                state
-                    .read_db
-                    .benchmark_samples_between(since, now, benchmark::HISTORY_MAX_SAMPLES);
-            benchmark::history(&samples, since, now, bucket_ms, tz_offset_ms, &stage)
+            state
+                .read_db
+                .benchmark_samples_between(since, now, benchmark::HISTORY_MAX_SAMPLES)
         }
+    });
+    let samples = match samples {
+        Ok(samples) => samples,
+        Err(message) => {
+            state.logger.warn(
+                "benchmark",
+                format!("benchmark history read failed: {message}"),
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": message })),
+            )
+                .into_response();
+        }
+    };
+    let history = crate::blocking::run(move || {
+        benchmark::history(&samples, since, now, bucket_ms, tz_offset_ms, &stage)
     });
 
     Json(json!({ "ok": true, "history": history })).into_response()

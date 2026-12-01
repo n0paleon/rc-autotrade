@@ -15,14 +15,13 @@ use super::Store;
 // HTTP endpoints use. The `Store` methods below are thin delegates kept for the
 // boot path and the existing tests.
 
-pub(crate) fn load_market_snapshots(conn: &Connection) -> Vec<MarketSnapshot> {
-    let mut statement = match conn.prepare(
-        "SELECT item_id, last_price, last_stock, allowed_price_min, allowed_price_max,
+pub(crate) fn load_market_snapshots(conn: &Connection) -> Result<Vec<MarketSnapshot>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT item_id, last_price, last_stock, allowed_price_min, allowed_price_max,
                     allowed_at, item_type, seen_at FROM market_snapshot",
-    ) {
-        Ok(statement) => statement,
-        Err(_) => return Vec::new(),
-    };
+        )
+        .map_err(|e| format!("could not read market snapshots: {e}"))?;
     let rows = statement.query_map([], |row| {
         Ok(MarketSnapshot {
             item_id: row.get(0)?,
@@ -35,10 +34,9 @@ pub(crate) fn load_market_snapshots(conn: &Connection) -> Vec<MarketSnapshot> {
             seen_at: row.get(7)?,
         })
     });
-    match rows {
-        Ok(rows) => rows.filter_map(Result::ok).collect(),
-        Err(_) => Vec::new(),
-    }
+    let rows = rows.map_err(|e| format!("could not read market snapshots: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("could not decode market snapshots: {e}"))
 }
 
 pub(crate) fn load_price_history(
@@ -46,17 +44,16 @@ pub(crate) fn load_price_history(
     item_id: &str,
     limit: usize,
     since: i64,
-) -> Vec<PricePoint> {
-    let mut statement = match conn.prepare(
-        "SELECT item_id, bucket_at, price, low_price, high_price,
+) -> Result<Vec<PricePoint>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT item_id, bucket_at, price, low_price, high_price,
                     raw_low_price, raw_high_price, fill_price, fill_qty, fill_approx
              FROM price_points
              WHERE item_id = ?1 AND (?2 = 0 OR bucket_at >= ?2)
              ORDER BY bucket_at DESC LIMIT ?3",
-    ) {
-        Ok(statement) => statement,
-        Err(_) => return Vec::new(),
-    };
+        )
+        .map_err(|e| format!("could not read price history: {e}"))?;
     let rows = statement.query_map(params![item_id, since, limit as i64], |row| {
         Ok(PricePoint {
             item_id: row.get(0)?,
@@ -71,32 +68,33 @@ pub(crate) fn load_price_history(
             fill_approx: row.get::<_, i64>(9)? != 0,
         })
     });
-    match rows {
-        Ok(rows) => {
-            let mut points: Vec<PricePoint> = rows.filter_map(Result::ok).collect();
-            points.reverse();
-            points
-        }
-        Err(_) => Vec::new(),
-    }
+    let rows = rows.map_err(|e| format!("could not read price history: {e}"))?;
+    let mut points = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("could not decode price history: {e}"))?;
+    points.reverse();
+    Ok(points)
 }
 
 /// Raw 1-minute closes (plus their held and raw low/high bands) for one item,
 /// oldest first. Unlike `load_price_history` this is not capped by the live
 /// chart window, so the 3d/7d periods can reach back into the retained week.
-pub(crate) fn price_series(conn: &Connection, item_id: &str, since: i64) -> Vec<PriceSeriesPoint> {
-    let mut statement = match conn.prepare(
-        "SELECT bucket_at, price,
+pub(crate) fn price_series(
+    conn: &Connection,
+    item_id: &str,
+    since: i64,
+) -> Result<Vec<PriceSeriesPoint>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT bucket_at, price,
                     COALESCE(low_price, price), COALESCE(high_price, price),
                     COALESCE(raw_low_price, low_price, price),
                     COALESCE(raw_high_price, high_price, price)
              FROM price_points
              WHERE item_id = ?1 AND bucket_at >= ?2
              ORDER BY bucket_at ASC",
-    ) {
-        Ok(statement) => statement,
-        Err(_) => return Vec::new(),
-    };
+        )
+        .map_err(|e| format!("could not read price series: {e}"))?;
     let rows = statement.query_map(params![item_id, since], |row| {
         Ok(PriceSeriesPoint {
             bucket_at: row.get(0)?,
@@ -107,16 +105,27 @@ pub(crate) fn price_series(conn: &Connection, item_id: &str, since: i64) -> Vec<
             raw_high: row.get(5)?,
         })
     });
-    match rows {
-        Ok(rows) => rows.filter_map(Result::ok).collect(),
-        Err(_) => Vec::new(),
-    }
+    let rows = rows.map_err(|e| format!("could not read price series: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("could not decode price series: {e}"))
 }
 
 impl Store {
     // ── market cache ────────────────────────────────────────────────────────
 
     pub fn load_market_snapshots(&self) -> Vec<MarketSnapshot> {
+        match self.load_market_snapshots_fallible() {
+            Ok(snapshots) => snapshots,
+            Err(error) => {
+                self.report_read_error("could not restore the market cache", &error);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Fallible form used by boot hydration, which must fail loudly instead of
+    /// starting with an empty cache.
+    pub fn load_market_snapshots_fallible(&self) -> Result<Vec<MarketSnapshot>, String> {
         load_market_snapshots(&self.db)
     }
 
@@ -192,6 +201,21 @@ impl Store {
     }
 
     pub fn load_price_history(&self, item_id: &str, limit: usize, since: i64) -> Vec<PricePoint> {
+        match self.load_price_history_fallible(item_id, limit, since) {
+            Ok(points) => points,
+            Err(error) => {
+                self.report_read_error("could not restore stored price history", &error);
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn load_price_history_fallible(
+        &self,
+        item_id: &str,
+        limit: usize,
+        since: i64,
+    ) -> Result<Vec<PricePoint>, String> {
         load_price_history(&self.db, item_id, limit, since)
     }
 
@@ -200,7 +224,13 @@ impl Store {
     /// the live chart window, so the 3d/7d periods can reach back into the
     /// retained week.
     pub fn price_series(&self, item_id: &str, since: i64) -> Vec<PriceSeriesPoint> {
-        price_series(&self.db, item_id, since)
+        match price_series(&self.db, item_id, since) {
+            Ok(points) => points,
+            Err(error) => {
+                self.report_read_error("could not read the price series", &error);
+                Vec::new()
+            }
+        }
     }
 
     pub fn record_price_point(

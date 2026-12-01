@@ -152,6 +152,16 @@ impl Store {
 
         state.configs = self.read_targets()?;
         state.history = self.read_recent_history(MAX_HISTORY)?;
+        // One full count at boot; every page afterwards reads the cached value.
+        // A failure here keeps the worker running but reports it: the deck must
+        // not show "0 orders" because the table could not be read.
+        state.history_total = match super::orders::history_count(&self.db) {
+            Ok(total) => total,
+            Err(error) => {
+                self.report_read_error("could not count the loot log", &error);
+                0
+            }
+        };
         state.report = self.read_report()?;
         if let Some(value) = self.get_meta("report_since")? {
             state.report_since = value.parse().unwrap_or(state.report_since);

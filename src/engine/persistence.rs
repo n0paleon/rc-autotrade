@@ -131,8 +131,12 @@ impl Engine {
     }
 
     /// Rebuilds the display cache from SQLite after a restart.
-    pub fn hydrate_market(&mut self, store: &Store) -> usize {
-        let snapshots = store.load_market_snapshots();
+    ///
+    /// Fallible on purpose: starting the worker with an empty cache because the
+    /// database refused to answer would silently disable the charts and the
+    /// trend model. Boot propagates the error; a mid-run restore logs it.
+    pub fn hydrate_market(&mut self, store: &Store) -> Result<usize, String> {
+        let snapshots = store.load_market_snapshots_fallible()?;
         let mut restored = 0;
         for snapshot in snapshots {
             if snapshot.seen_at <= 0 {
@@ -166,7 +170,8 @@ impl Engine {
             runtime.hydrated_at = Some(now);
             runtime.stale = true;
 
-            let stored = store.load_price_history(&config.item_id, PRICE_HISTORY_LIMIT, 0);
+            let stored =
+                store.load_price_history_fallible(&config.item_id, PRICE_HISTORY_LIMIT, 0)?;
             if !stored.is_empty() {
                 let mut merged: HashMap<i64, f64> = runtime
                     .history
@@ -250,7 +255,7 @@ impl Engine {
                 ),
             );
         }
-        restored
+        Ok(restored)
     }
 
     /// Writes every known snapshot once, used on graceful shutdown.

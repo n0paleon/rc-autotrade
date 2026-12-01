@@ -95,7 +95,30 @@ async fn control_walks_off_shadow_live_and_never_jumps() {
         }
     };
 
-    // Default is live, so the first step is to stop.
+    // A fresh install must not spend money on setup: it starts rehearsing.
+    let state: Value = client
+        .get(format!("{base}/api/state"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state["settings"]["mode"], "shadow");
+    assert_eq!(state["settings"]["dryRun"], true);
+    assert_eq!(state["settings"]["paused"], false);
+
+    // Arming live from shadow is the documented, deliberate transition.
+    let live = control("live").await;
+    assert_eq!(live.status(), 200);
+    let body: Value = live.json().await.unwrap();
+    assert_eq!(body["settings"]["mode"], "live");
+    // The legacy mirror keeps an older reader on the safe side.
+    assert_eq!(body["settings"]["dryRun"], false);
+    assert_eq!(body["settings"]["paused"], false);
+
+    // Turning live off is always allowed, in any state.
     assert_eq!(control("off").await.status(), 200);
 
     // The guardrail: off cannot arm live in one hop.
@@ -104,24 +127,15 @@ async fn control_walks_off_shadow_live_and_never_jumps() {
     let body: Value = refused.json().await.unwrap();
     assert!(body["fields"]["mode"].as_str().is_some());
 
-    // The documented path works.
+    // The documented path back to live still works.
     let shadow = control("shadow").await;
     assert_eq!(shadow.status(), 200);
     let body: Value = shadow.json().await.unwrap();
     assert_eq!(body["settings"]["mode"], "shadow");
-    // The legacy mirror keeps an older reader on the safe side.
     assert_eq!(body["settings"]["dryRun"], true);
     assert_eq!(body["settings"]["paused"], false);
 
-    let live = control("live").await;
-    assert_eq!(live.status(), 200);
-    let body: Value = live.json().await.unwrap();
-    assert_eq!(body["settings"]["mode"], "live");
-    assert_eq!(body["settings"]["dryRun"], false);
-    assert_eq!(body["settings"]["paused"], false);
-
-    // Turning live off is always allowed, in any state.
-    assert_eq!(control("off").await.status(), 200);
+    assert_eq!(control("live").await.status(), 200);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

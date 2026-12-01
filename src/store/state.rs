@@ -17,6 +17,13 @@ pub struct State {
     pub report_since: i64,
     pub report: BTreeMap<String, Product>,
     pub history: Vec<OrderEntry>,
+    /// Rows in the `orders` table.
+    ///
+    /// Maintained in memory instead of counted on every page: the loot log is
+    /// paged constantly and `COUNT(*)` over a large table is a full index scan
+    /// under the store lock. It is recomputed on boot/restore, incremented on
+    /// a new row and decremented by the retention sweep.
+    pub history_total: i64,
 }
 
 impl State {
@@ -43,6 +50,7 @@ impl State {
             report_since: now,
             report: BTreeMap::new(),
             history: Vec::new(),
+            history_total: 0,
         }
     }
 }
@@ -68,6 +76,9 @@ pub struct HistoryQuery {
     pub offset: i64,
     pub before_at: i64,
     pub before_id: String,
+    /// Cached row count for an unfiltered query. When present and no filter is
+    /// active, `history_page` skips its `COUNT(*)` and reports this instead.
+    pub total_hint: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -80,6 +91,30 @@ pub(super) struct ItemEventAccum {
     /// buckets it covers, instead of storing one all-time pair per item.
     pub(super) min_price: Option<f64>,
     pub(super) max_price: Option<f64>,
+}
+
+impl ItemEventAccum {
+    /// Adds `other` into this accumulator.
+    ///
+    /// Used when a raw 5-minute bucket leaves the recent window and has to be
+    /// folded into its day: counts add up, timestamps widen, extremes keep the
+    /// wider pair and the first known type sticks.
+    pub(super) fn fold(&mut self, other: &Self) {
+        self.events += other.events;
+        self.last_seen_at = match (self.last_seen_at, other.last_seen_at) {
+            (Some(current), Some(incoming)) => Some(current.max(incoming)),
+            (current, incoming) => current.or(incoming),
+        };
+        if self.item_type.is_none() {
+            self.item_type = other.item_type.clone();
+        }
+        if let Some(low) = other.min_price {
+            self.min_price = Some(self.min_price.map_or(low, |current| current.min(low)));
+        }
+        if let Some(high) = other.max_price {
+            self.max_price = Some(self.max_price.map_or(high, |current| current.max(high)));
+        }
+    }
 }
 
 /// One `item_event_points` row on its way into the memory map.
@@ -99,9 +134,14 @@ pub fn event_bucket_at(at: i64) -> i64 {
 /// first boot stamps it and the API hides the older all-frame buckets.
 pub(super) const MARKET_EVENT_SCOPE_KEY: &str = "market_event_scope_at";
 
-/// Start of the 1-hour bucket that owns `at` for the per-item monitor.
+/// Start of the 5-minute bucket that owns `at` for the per-item monitor.
 pub fn item_event_bucket_at(at: i64) -> i64 {
     at.div_euclid(ITEM_EVENT_BUCKET_MS) * ITEM_EVENT_BUCKET_MS
+}
+
+/// Start of the day a 5-minute bucket is rolled up into.
+pub fn item_day_at(at: i64) -> i64 {
+    at.div_euclid(crate::constants::ITEM_EVENT_DAY_MS) * crate::constants::ITEM_EVENT_DAY_MS
 }
 
 /// One aggregation request for [`crate::store::Store::item_activity`]. Deserialised straight

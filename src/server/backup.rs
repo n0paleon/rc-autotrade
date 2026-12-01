@@ -212,7 +212,12 @@ pub(super) async fn post_backup(
         let store = lock(&state.store);
         let mut engine = lock(&state.engine);
         engine.reset_market_state();
-        engine.hydrate_market(&store);
+        if let Err(message) = engine.hydrate_market(&store) {
+            state.logger.warn(
+                "backup",
+                format!("restored data, but the market cache could not be rebuilt: {message}"),
+            );
+        }
         for target in store.state.configs.clone() {
             engine.refresh_trend(&store, &target.item_id);
         }

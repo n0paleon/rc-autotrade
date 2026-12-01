@@ -32,10 +32,23 @@ pub(super) async fn history(
         .unwrap_or(0)
         .max(0);
 
+    let q = params.get("q").cloned().unwrap_or_default();
+    let status = params.get("status").cloned().unwrap_or_default();
+    let profit = params.get("profit").cloned().unwrap_or_default();
+    // A plain page uses the in-memory row count; a filtered search still has to
+    // count its matches.
+    let total_hint = if q.trim().is_empty()
+        && !matches!(status.as_str(), "filled" | "failed")
+        && !matches!(profit.as_str(), "positive" | "negative")
+    {
+        Some(lock(&state.store).state.history_total)
+    } else {
+        None
+    };
     let query = HistoryQuery {
-        q: params.get("q").cloned().unwrap_or_default(),
-        status: params.get("status").cloned().unwrap_or_default(),
-        profit: params.get("profit").cloned().unwrap_or_default(),
+        q,
+        status,
+        profit,
         limit: Some(limit),
         offset,
         before_at: params
@@ -43,11 +56,12 @@ pub(super) async fn history(
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(0),
         before_id: params.get("beforeId").cloned().unwrap_or_default(),
+        total_hint,
     };
 
-    // Even an unfiltered page runs a COUNT(*) over the whole log. The page is
-    // read from the replica, so the scan never waits on — or blocks — the
-    // writer that records a fill.
+    // The page is read from the replica, so the scan never waits on — or
+    // blocks — the writer that records a fill. An unfiltered page reports the
+    // cached row count instead of counting the whole log.
     let page = {
         let read_db = state.read_db.clone();
         crate::blocking::run(move || read_db.history_page(query))

@@ -286,12 +286,26 @@ pub(super) async fn price_history_view(
     let since = now - days * 86_400_000;
 
     // Decode on the replica, away from the writer, then fold and serialise with
-    // no lock held at all.
+    // no lock held at all. A failed read is reported: an empty chart would look
+    // like "this item never traded".
     let points = crate::blocking::run({
         let state = state.clone();
         let item_id = item_id.clone();
         move || state.read_db.price_series(&item_id, since)
     });
+    let points = match points {
+        Ok(points) => points,
+        Err(message) => {
+            state
+                .logger
+                .warn("analytics", format!("price history read failed: {message}"));
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": message })),
+            )
+                .into_response();
+        }
+    };
 
     let (points, bucket_ms) = match requested_bucket {
         Some(bucket) => (bucket_series(&points, bucket), bucket),

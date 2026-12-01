@@ -52,9 +52,13 @@ pub enum Mode {
     Off,
     /// Decide and log exactly as live would, but never submit; dry-run orders
     /// still consume cooldown and the per-minute cap so the budget is honest.
+    ///
+    /// This is the default: a worker that has never been armed must not spend
+    /// money because someone linked a session and added a target. Live trading
+    /// is an explicit transition an operator makes in the deck.
+    #[default]
     Shadow,
     /// Decide and submit to Rollercoin. Requires a linked session.
-    #[default]
     Live,
 }
 

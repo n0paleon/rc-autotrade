@@ -176,6 +176,9 @@ async fn feed_to_fill_round_trip() {
     store
         .patch_settings(rollercoin_worker::validation::SettingsPatch {
             total_price_markup_pct: Some(10.0),
+            // The end-to-end test asserts the submit path; a fresh store now
+            // rehearses in shadow, so arm it explicitly.
+            mode: Some(rollercoin_worker::model::Mode::Live),
             ..Default::default()
         })
         .expect("markup setting");
@@ -483,6 +486,7 @@ async fn mock_mode_trades_without_any_upstream() {
     store
         .patch_settings(rollercoin_worker::validation::SettingsPatch {
             delay_per_order: Some(0),
+            mode: Some(rollercoin_worker::model::Mode::Live),
             ..Default::default()
         })
         .expect("settings");
@@ -613,7 +617,7 @@ async fn the_control_snapshot_caps_each_price_series() {
         .expect("snapshot");
 
     let mut engine = Engine::new(Arc::new(now_ms), logger.clone());
-    engine.hydrate_market(&store);
+    engine.hydrate_market(&store).expect("hydrate");
 
     let latency = Arc::new(Mutex::new(LatencyTracker::new(120, Arc::new(now_ms))));
     let api = Arc::new(ApiClient::with_default_timeout("http://127.0.0.1:1"));
