@@ -351,6 +351,10 @@
   .collapse-frame {
     display: grid;
     grid-template-rows: 1fr;
+    /* An implicit `auto` column sizes to max-content, which let a card grid
+       push the whole panel wider than the viewport once the panels became
+       collapsible. Pin the column to the container so children can shrink. */
+    grid-template-columns: minmax(0, 1fr);
     overflow: clip;
   }
 
@@ -1495,6 +1499,73 @@
   }
 
   .pixel-tab[aria-selected="true"] {
+    border-color: #05030f;
+    background: var(--color-gold);
+    color: #1a1000;
+    box-shadow:
+      inset 2px 2px 0 rgb(255 255 255 / 0.45),
+      2px 2px 0 #05030f;
+  }
+
+  /* A rail that hugs its content: the content selector above the panels is not
+     the same kind of control as the full-width rail beside the feed, and the
+     equal-width version made the two compete. */
+  .tab-rail-fit {
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .tab-rail-fit::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab-rail-fit .pixel-tab {
+    flex: 0 0 auto;
+    padding-inline: 0.875rem;
+  }
+
+  /* The count a cartridge carries, so the rail says how much is behind a tab
+     before it is opened. */
+  .tab-count {
+    margin-left: 0.4rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+    opacity: 0.7;
+  }
+
+  .pixel-tab[aria-selected="true"] .tab-count,
+  .pixel-tab[aria-pressed="true"] .tab-count {
+    opacity: 0.75;
+  }
+
+  /* The phone's screen selector. It is sticky (the wrapper in the deck owns the
+     stickiness, because a sticky element only travels inside its containing
+     block) so a long fleet scroll never strands the operator on one screen. */
+  .screen-rail {
+    display: flex;
+    gap: 2px;
+    padding: 4px;
+    border: 2px solid #05030f;
+    background: #0a0720;
+    box-shadow:
+      inset 2px 2px 0 rgb(0 0 0 / 0.5),
+      0 0 0 2px var(--color-line);
+  }
+
+  .screen-rail .pixel-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-inline: 0.25rem;
+    font-size: var(--text-micro);
+  }
+
+  .screen-rail .pixel-tab[aria-pressed="true"] {
     border-color: #05030f;
     background: var(--color-gold);
     color: #1a1000;

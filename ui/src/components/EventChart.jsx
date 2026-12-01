@@ -105,7 +105,7 @@ function Segmented({ label, options, value, onChange }) {
  * those rows to the chosen timeframe and aligns the bars to the viewer's local
  * clock, which is what makes "21:00 is the busy hour" readable.
  */
-export default function EventChart({ request }) {
+export default function EventChart({ request, onSummary }) {
   const [period, setPeriod] = useState(EVENT_DEFAULT_PERIOD);
   const [timeframe, setTimeframe] = useState(EVENT_DEFAULT_TIMEFRAME);
   const [points, setPoints] = useState([]);
@@ -151,6 +151,12 @@ export default function EventChart({ request }) {
   const { total, peak, average } = useMemo(() => summarizeEvents(data), [data]);
   const busiest = peak?.t ?? null;
   const yMax = Math.max(1, peak?.n ?? 0);
+
+  // The insight rail shows how busy the window behind this tab is; the panel
+  // owns the data, so it reports the number instead of the rail refetching it.
+  useEffect(() => {
+    onSummary?.(total);
+  }, [total, onSummary]);
 
   let overlay = null;
   if (status === "loading") overlay = "Loading market history…";

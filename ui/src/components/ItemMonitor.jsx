@@ -181,7 +181,7 @@ function ActivityLoading() {
  * product name as soon as one is known and falls back to the short id until
  * then.
  */
-export function ItemMonitor({ request, notify, onDeploy }) {
+export function ItemMonitor({ request, notify, onDeploy, onSummary }) {
   const [range, setRange] = useState(DEFAULT_ACTIVITY_RANGE);
   const [collapsed, setCollapsed] = useCollapsed("item-activity");
   const panelRef = useRef(null);
@@ -376,6 +376,11 @@ export function ItemMonitor({ request, notify, onDeploy }) {
   // product in the window — not just the rows loaded so far.
   const totalRows = meta?.totalRows ?? 0;
   const shown = filtered.length;
+  // The insight rail shows this count on its Items cartridge; the panel owns the
+  // range-wide total, so it reports the number instead of the rail refetching.
+  useEffect(() => {
+    onSummary?.(Number(totalRows) || 0);
+  }, [totalRows, onSummary]);
   // The rows already held are the cursor of the next request; the helper keeps
   // the "is there more" rule in one place with the tests that cover it.
   const { hasMore } = nextBatch({ shown, total: totalRows });

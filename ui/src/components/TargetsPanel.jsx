@@ -2,7 +2,8 @@ import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import { Icon } from "./ModalShell.jsx";
 import { TrendChip } from "./TrendPanel.jsx";
 import { copyText } from "./Modals.jsx";
-import { useMediaQuery } from "../lib/hooks.js";
+import { CollapseToggle } from "./CollapseToggle.jsx";
+import { useCollapsed, useMediaQuery, useStoredChoice } from "../lib/hooks.js";
 import { countTargetsByStatus, filterTargets } from "../lib/targets.js";
 import {
   cardState,
@@ -125,7 +126,7 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
 
   return (
     <article
-      className={`target-card group overflow-hidden${compact ? " target-card-compact" : ""}`}
+      className={`target-card group overflow-hidden ${compact ? "target-card-compact" : ""}`}
       data-state={state}
       data-signal={signalFlash ? "true" : undefined}
       data-type={itemType}
@@ -405,7 +406,13 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
 });
 
 export function TargetsPanel({ configs, reportByItem, search, typeFilter, statusFilter, onSearch, onTypeFilter, onStatusFilter, onAdd, onEdit, onDelete, onToggle, notify, request }) {
+  const [collapsed, setCollapsed] = useCollapsed("target-fleet");
+  const panelRef = useRef(null);
   const compact = useMediaQuery("(max-width: 1023px)");
+  // Display density is a per-browser preference, like a collapsed panel: an
+  // operator who runs a 60-target fleet wants the dense board on every visit.
+  const [density, setDensity] = useStoredChoice("targets-density", "full", ["full", "compact"]);
+  const dense = density === "compact";
   const batch = compact ? TARGET_BATCH_MOBILE : TARGET_BATCH_DESKTOP;
   const [limit, setLimit] = useState(batch);
   // Searching or switching a filter restarts from the top of the list.
@@ -446,16 +453,53 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
 
 
   return (
-    <section className="panel min-w-0 max-lg:order-2 lg:col-start-1 lg:row-start-3" data-accent="cyan">
+    <section
+      ref={panelRef}
+      className={`panel min-w-0 max-lg:order-2 lg:col-start-1 lg:row-start-3 ${collapsed ? "panel-collapsed" : ""}`}
+      data-accent="cyan"
+    >
       <div className="panel-head flex-wrap gap-y-2">
-        <h2 id="target-fleet-title" tabIndex={-1} className="panel-title">
+        <h2 id="target-fleet-title" tabIndex={-1} className="panel-title order-1 min-w-0 grow">
           <Icon name="i-target" className="h-4 w-4 text-info" />
           Target fleet
           <span className="border-2 border-[#05030f] bg-info px-1.5 py-0.5 font-mono text-[12px] font-bold text-[#001a24]">
             {configs.length}
           </span>
         </h2>
-        <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
+        <div className="order-2 shrink-0 sm:order-3">
+          <CollapseToggle
+            expanded={!collapsed}
+            label="target fleet"
+            panelRef={panelRef}
+            controls="target-fleet-body"
+            onToggle={() => setCollapsed((value) => !value)}
+          />
+        </div>
+        <div className={`order-3 flex w-full items-center gap-2 sm:order-2 sm:w-auto ${collapsed ? "hidden" : ""}`}>
+          <div
+            className="hidden items-center gap-0.5 border-2 border-line bg-night-950 p-0.5 sm:inline-flex"
+            role="group"
+            aria-label="Target card density"
+          >
+            <button
+              className={`seg-tab px-2 ${dense ? "text-faint hover:bg-night-850 hover:text-ink-dim" : "bg-gold font-bold text-[#1a1000]"}`}
+              type="button"
+              aria-pressed={!dense}
+              title="Full cards: price chart and stats on every target"
+              onClick={() => setDensity("full")}
+            >
+              Full
+            </button>
+            <button
+              className={`seg-tab px-2 ${dense ? "bg-gold font-bold text-[#1a1000]" : "text-faint hover:bg-night-850 hover:text-ink-dim"}`}
+              type="button"
+              aria-pressed={dense}
+              title="Compact cards: price and target only, chart on demand"
+              onClick={() => setDensity("compact")}
+            >
+              Compact
+            </button>
+          </div>
           <div className="relative min-w-0 flex-1 sm:w-52 sm:flex-none">
             <Icon name="i-search" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
             <input
@@ -478,6 +522,12 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
         </div>
       </div>
 
+      <div
+        className="collapse-frame"
+        id="target-fleet-body"
+        inert={collapsed || undefined}
+      >
+        <div className="collapse-body">
       {configs.length > 0 ? (
         <>
           <div
@@ -560,7 +610,13 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 p-4 xl:grid-cols-2">
+        <div
+          className={
+            dense
+              ? "grid grid-cols-1 gap-3 p-4 xl:grid-cols-2 2xl:grid-cols-3"
+              : "grid grid-cols-1 gap-4 p-4 xl:grid-cols-2"
+          }
+        >
           {filtered.length === 0 ? (
             <div className="col-span-full flex flex-col items-center gap-2 py-10 text-center">
               <p className="font-mono text-body font-semibold uppercase tracking-[0.14em] text-ink-dim">{emptyTitle}</p>
@@ -577,7 +633,7 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
                 onToggle={onToggle}
                 notify={notify}
                 request={request}
-                compact={compact}
+                compact={compact || dense}
               />
             ))
           )}
@@ -600,6 +656,8 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
           ) : null}
         </div>
       ) : null}
+        </div>
+      </div>
     </section>
   );
 }
