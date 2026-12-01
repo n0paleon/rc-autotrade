@@ -64,6 +64,12 @@ pub struct Store {
     /// the cutoff"; the value is a `bucket_at` upper bound, so a sweep that hit
     /// its time budget continues from the same place on the next tick.
     price_prune_cursor: i64,
+    /// Same idea for the loot log: rows older than the retention are deleted
+    /// slice by slice, and this is the `at` upper bound of the next slice.
+    order_prune_cursor: i64,
+    /// Resume point of the raw-payload scrub, which walks its own (shorter)
+    /// retention backwards in slices.
+    raw_events_cursor: i64,
     /// Marketplace commands counted per 5-minute bucket (listing/price
     /// updates and fulfillment results). The window covers
     /// [`EVENT_RETENTION_DAYS`], so the chart can serve a week without a query
@@ -76,10 +82,18 @@ pub struct Store {
     /// `event_points` rows were written before the scope was narrowed, cannot
     /// be split by command, and are hidden from the chart.
     event_scope_at: i64,
-    /// Per-item frame counts, keyed by `(hour bucket, lowercase item id)`.
-    /// The market feed can show hundreds of distinct ids an hour, so the map is
-    /// capped and only the newest buckets survive a prune.
+    /// Per-item frame counts, keyed by `(5-minute bucket, lowercase item id)`.
+    /// Only the newest `ITEM_EVENT_RAW_HOURS` are kept raw; older buckets are
+    /// folded into `item_days` by `flush_item_events`, so this map stays bounded
+    /// by the recent window instead of the month-long retention.
     item_events: BTreeMap<(i64, String), ItemEventAccum>,
+    /// Per-item frame totals, keyed by `(day, lowercase item id)`.
+    ///
+    /// Rolled up from `item_events` once a bucket leaves the raw window, and
+    /// rebuilt from SQL aggregates at boot. The monitor folds this map instead
+    /// of iterating a month of 5-minute buckets, which is what keeps a request
+    /// O(items x days) rather than O(items x buckets).
+    item_days: BTreeMap<(i64, String), ItemEventAccum>,
     /// Item ids changed since the last flush.
     item_event_dirty: BTreeSet<(i64, String)>,
     item_event_pruned_at: i64,
@@ -94,6 +108,10 @@ pub struct Store {
     /// Last time a swallowed write error was logged, so a failing disk cannot
     /// turn into a log flood on the frame path.
     last_write_error_at: AtomicI64,
+    /// Same throttle for read failures. A failed read must never look like "no
+    /// data": the caller still gets an empty result (the frame path has to keep
+    /// running), but the log says the database refused to answer.
+    last_read_error_at: AtomicI64,
 }
 
 impl Store {
@@ -114,12 +132,16 @@ impl Store {
             event_pruned_at: now_ms(),
             event_scope_at: 0,
             item_events: BTreeMap::new(),
+            item_days: BTreeMap::new(),
             item_event_dirty: BTreeSet::new(),
             item_event_pruned_at: now_ms(),
             catalog: HashMap::new(),
             config_index: HashMap::new(),
             last_write_error_at: AtomicI64::new(0),
+            last_read_error_at: AtomicI64::new(0),
             price_prune_cursor: 0,
+            order_prune_cursor: 0,
+            raw_events_cursor: 0,
         };
         store.ensure_rows()?;
         store.hydrate()?;
@@ -152,6 +174,21 @@ impl Store {
             Ok(_) => {}
             Err(error) => logger.warn("store", error),
         }
+        // Same treatment for the loot log: bounded at boot, drained by the
+        // maintenance loop. Deleting old rows never touches the aggregates
+        // (`stats`, `report_products`), only the per-order detail.
+        match store.prune_orders_budgeted(Duration::from_millis(
+            crate::constants::PRICE_PRUNE_BOOT_BUDGET_MS,
+        )) {
+            Ok((0, 0)) => {}
+            Ok((deleted, cleared)) => logger.info(
+                "store",
+                format!(
+                    "loot log retention: removed {deleted} old order(s), cleared {cleared} stored payload(s)"
+                ),
+            ),
+            Err(error) => logger.warn("store", error),
+        }
         Ok(store)
     }
 
@@ -173,6 +210,29 @@ impl Store {
         }
         if self
             .last_write_error_at
+            .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        self.logger.warn("store", format!("{what}: {error}"));
+    }
+
+    /// Logs a swallowed read error at most once a minute.
+    ///
+    /// Reads keep an infallible signature because most callers (the frame path,
+    /// the deck snapshot) cannot do anything useful with a failure beyond
+    /// logging it. What they must not do is pretend the table was empty: a
+    /// corrupt file, a dropped table or a full disk now leaves a warning with
+    /// the failing statement instead of an empty chart.
+    pub(super) fn report_read_error(&self, what: &str, error: &dyn std::fmt::Display) {
+        let now = now_ms();
+        let previous = self.last_read_error_at.load(Ordering::Relaxed);
+        if now - previous < 60_000 {
+            return;
+        }
+        if self
+            .last_read_error_at
             .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
         {
@@ -265,9 +325,27 @@ impl Store {
     }
 
     pub fn close(&mut self) {
-        let _ = self.flush();
-        let _ = self.flush_event_points();
-        let _ = self.flush_item_events();
+        // Shutdown is the last chance to persist; a failure here used to be
+        // discarded, which is how a target edit or the newest order counter
+        // could vanish on exit without any trace.
+        if let Err(error) = self.flush() {
+            self.logger.warn(
+                "store",
+                format!("could not flush state on shutdown: {error}"),
+            );
+        }
+        if let Err(error) = self.flush_event_points() {
+            self.logger.warn(
+                "store",
+                format!("could not flush market activity on shutdown: {error}"),
+            );
+        }
+        if let Err(error) = self.flush_item_events() {
+            self.logger.warn(
+                "store",
+                format!("could not flush item activity on shutdown: {error}"),
+            );
+        }
         db::checkpoint_and_close(&self.db);
     }
 

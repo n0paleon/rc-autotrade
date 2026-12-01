@@ -105,7 +105,7 @@ Rollercoin session — two of either will duplicate orders.
 | `DELETE /api/configs/:id` | ✅ | 404 when unknown |
 | `PATCH /api/settings` | ✅ | validated ranges, broadcasts `settings` |
 | `POST /api/control` | ✅ | `off`/`shadow`/`live` (legacy `pause`/`resume`/`toggle` aliases) and `reconnect` |
-| `GET /api/history` | ✅ | cursor + offset + `q`/`status` filters; rows omit the two JSON payloads |
+| `GET /api/history` | ✅ | cursor + offset + `q`/`status` filters; rows omit the two JSON payloads. An unfiltered page reports the cached row count instead of running `COUNT(*)`; a filtered search still counts its matches. Rows older than the retention window are trimmed by the maintenance loop. |
 | `GET /api/history/:id` | ➕ | Rust-only: `timings` + `rawEvents` for one row (the detail modal) |
 | `DELETE /api/history` | ✅ | wipes the loot log + profit report and resets stats, engine counters and latency samples |
 | `GET /api/report` | ✅ | same derived columns |
@@ -518,6 +518,36 @@ Control plane and durability:
 - `GET /api/*` responses over 1 KiB are gzip-compressed. A 7-day price series is
   ~1 MB of JSON and a non-compact state snapshot ~5 MB; both shrink roughly
   tenfold on the wire. The SQLite download is excluded from compression.
+- **The loot log has a retention and a cap.** `orders` was the only table with no
+  natural bound, and each row carries the upstream payload. Rows older than
+  `ORDER_RETENTION_DAYS` (90) are deleted in time slices, the table is capped at
+  `ORDER_MAX_ROWS` (200 000) oldest-first, and raw payloads are dropped after
+  `RAW_EVENTS_RETENTION_DAYS` (7) while the row, its status and its timings stay.
+  The sweep is chunked and time-boxed like the price sweep, so a large backlog
+  drains across maintenance ticks instead of one long write transaction.
+- **The loot page no longer counts.** `State::history_total` is maintained in
+  memory (seeded by one `COUNT(*)` at boot, incremented by `add_history`,
+  decremented by the sweep, zeroed by the reset). `history_page` reports it for
+  an unfiltered request and only runs `COUNT(*)` when a filter is active.
+- **Item activity keeps 48 hours raw and rolls older buckets into days.**
+  `Store::item_days` folds a 5-minute bucket into one row per item per day as
+  soon as it leaves `ITEM_EVENT_RAW_WINDOW_MS`, so a 30-day request folds
+  products × days instead of products × buckets. Boot hydrates the recent window
+  row by row and the older range with one SQL `GROUP BY`, so a busy month never
+  lands in memory as hundreds of thousands of buckets.
+- **Read failures are reported, not hidden.** The read helpers return
+  `Result`; the infallible wrappers the frame path uses log a throttled warning
+  with the failing statement instead of returning an empty vector. The chart and
+  benchmark endpoints answer `500`, and boot aborts when the market snapshot
+  table cannot be read rather than starting with an empty cache.
+- **Shutdown waits for purchases.** `TaskTracker` owns the purchase tasks the
+  frame path spawns; `Worker::stop` drains them for up to
+  `PURCHASE_DRAIN_TIMEOUT_MS` (5 s) after the feed is stopped, so an order the
+  marketplace accepted still reaches the loot log. `Store::close` logs a failed
+  shutdown flush instead of discarding it.
+- **A fresh database starts in `shadow`.** `Mode`'s default, `DEFAULT_SETTINGS`
+  and the schema default all agree; arming live is an explicit transition, so a
+  new install cannot spend money as a side effect of setup.
 - The data directory is locked with an advisory file lock (`.worker.lock`). A
   second worker now fails at boot with an explicit message instead of trading
   against the same database (and duplicating orders).
@@ -562,11 +592,10 @@ Price history:
   chart draws the selected band behind the close line, has a Held/Raw switch,
   and lists Held low/high and Raw low/high in its tooltip.
 
-Still open (deliberately unchanged): per-request auth rate limiting, loot-log
-retention plus `COUNT(*)` caching for a very large `orders` table, and a release
-profile with LTO. A very large `orders` table is now the first thing to hit
-before price history does, because `price_points` growth is bounded by
-`CONFIGS_MAX × PRICE_RETENTION_DAYS × 1440` while every order is kept forever.
+Still open (deliberately unchanged): per-request auth rate limiting, a release
+profile with LTO, and a second index (or FTS) for substring search in the loot
+log — the retention cap bounds the scan, but a search over the full 200 000 rows
+still costs tens of milliseconds.
 
 ## 14. Early rearm and local reconciliation
 

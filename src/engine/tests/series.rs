@@ -13,7 +13,7 @@ fn hydrate_restores_the_snapshot_and_runs_the_model() {
     h.engine.flush_market_cache(&h.store);
 
     let mut fresh = Engine::new(Arc::new(|| 1_000_010), Arc::new(Logger::new("error")));
-    let restored = fresh.hydrate_market(&h.store);
+    let restored = fresh.hydrate_market(&h.store).expect("hydrate");
     assert_eq!(restored, 1);
     let snapshot = fresh.runtime_snapshot(&h.store);
     let runtime = &snapshot["6319f7baa8ce530569ed16b9"];
@@ -236,4 +236,21 @@ fn the_limited_snapshot_serialises_only_the_newest_points() {
     assert_eq!(history.len(), 3, "the limited view is cut before encoding");
     assert_eq!(history[0]["t"], 97, "the tail keeps the newest points");
     assert_eq!(history[2]["t"], 99);
+}
+
+#[test]
+fn hydration_fails_loudly_instead_of_starting_empty() {
+    let h = harness();
+    h.store
+        .db
+        .execute_batch("DROP TABLE market_snapshot")
+        .expect("drop table");
+    let mut fresh = Engine::new(Arc::new(|| 1_000_010), Arc::new(Logger::new("error")));
+    let error = fresh
+        .hydrate_market(&h.store)
+        .expect_err("a broken snapshot table must not hydrate as an empty cache");
+    assert!(
+        error.contains("market snapshot"),
+        "unexpected error: {error}"
+    );
 }

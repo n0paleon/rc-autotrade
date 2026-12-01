@@ -5,11 +5,12 @@ fn settings_serialize_in_the_ui_shape() {
     let json = serde_json::to_value(Settings::default()).unwrap();
     assert_eq!(json["delayPerOrder"], 200);
     assert_eq!(json["maxOrdersPerMinute"], 60);
-    assert_eq!(json["mode"], "live");
+    assert_eq!(json["mode"], "shadow");
     assert_eq!(json["autoRefresh"], true);
     assert_eq!(json["totalPriceMarkupPct"], 0.0);
-    // Legacy mirrors, read-only for the deck but present for old readers.
-    assert_eq!(json["dryRun"], false);
+    // Legacy mirrors, read-only for the deck but present for old readers. A
+    // shadow default reads to them as dry-run, never as armed.
+    assert_eq!(json["dryRun"], true);
     assert_eq!(json["paused"], false);
 }
 

@@ -23,6 +23,7 @@ impl Store {
         // The loot log lives in `orders`; dropping the rows is what actually
         // makes the reset stick after the next history fetch or restart.
         self.state.history.clear();
+        self.state.history_total = 0;
         if let Err(error) = self.db.execute("DELETE FROM orders", []) {
             self.report_write_error("could not clear the loot log", &error);
         }

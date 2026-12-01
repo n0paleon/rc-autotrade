@@ -1,0 +1,583 @@
+import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
+import { Icon } from "./ModalShell.jsx";
+import { TrendChip } from "./TrendPanel.jsx";
+import { copyText } from "./Modals.jsx";
+import { useMediaQuery } from "../lib/hooks.js";
+import { countTargetsByStatus, filterTargets } from "../lib/targets.js";
+import {
+  cardState,
+  drawPixelAvatar,
+  fixedPrice,
+  formatInt,
+  formatSignedRlt,
+  isRecent,
+  itemTypeLabel,
+  itemTypeOf,
+  ITEM_TYPE_ORDER,
+  lastText,
+  marketplaceUrl,
+  relTime,
+  runtimeEffectiveStock,
+  runtimeHot,
+  runtimeReconciling,
+  shortId,
+  stateLabel,
+  successStats,
+  trimPrice
+} from "../lib/format.js";
+import { percentText, profitClass } from "../lib/report.js";
+
+// Recharts is the single largest dependency and every target card mounts a
+// price chart. Loading the chart bundle on demand keeps the first paint (and
+// the login screen) free of it; the placeholders reserve the same space so
+// nothing jumps when the chunk lands.
+const PriceChart = lazy(() => import("./PriceChart.jsx"));
+
+const TARGET_BATCH_MOBILE = 8;
+const TARGET_BATCH_DESKTOP = 12;
+
+function ChartSkeleton({ className = "h-[112px]" }) {
+  return <div className={`skeleton border-2 border-line ${className}`} aria-hidden="true" />;
+}
+
+function TargetPriceChart({ history, targetPrice, itemId, request, label }) {
+  return (
+    <Suspense fallback={<ChartSkeleton />}>
+      <PriceChart
+        history={history}
+        targetPrice={targetPrice}
+        itemId={itemId}
+        request={request}
+        label={label}
+      />
+    </Suspense>
+  );
+}
+
+const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete, onToggle, notify, request, compact = false }) {
+  const canvasRef = useRef(null);
+  const [toggling, setToggling] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const runtime = config.runtime || {};
+  const state = cardState(config);
+  const [statePulse, setStatePulse] = useState(0);
+  const previousState = useRef(state);
+  useEffect(() => {
+    if (previousState.current === state) return;
+    previousState.current = state;
+    setStatePulse((value) => value + 1);
+  }, [state]);
+  // Read from the persistent report row when present; runtime counters are a
+  // process-local fallback for a target that has no report row yet.
+  const stats = successStats(config, product);
+  const productProfit = Number(product?.profitRlt) || 0;
+  const productFills = Number(product?.fills) || 0;
+  const productQty = Number(product?.qty) || 0;
+  const productMargin = product?.marginPct;
+  const label = config.label || runtime.label || `ITEM ${shortId(config.itemId)}`;
+  const itemType = itemTypeOf(config);
+  const hot = runtimeHot(config);
+  const reconciling = runtimeReconciling(config);
+  const effectiveStock = runtimeEffectiveStock(config);
+  const winRate = stats.winRate;
+  const rangeMin = Number.isFinite(runtime.allowedPriceMin) ? trimPrice(runtime.allowedPriceMin) : null;
+  const rangeMax = Number.isFinite(runtime.allowedPriceMax) ? trimPrice(runtime.allowedPriceMax) : null;
+  const hasRange = rangeMin !== null || rangeMax !== null;
+  const targetPrice = Number(config.targetPrice);
+
+  const marketPrice = Number.isFinite(runtime.lastPrice) ? runtime.lastPrice : null;
+  const previousMarketPrice = useRef(marketPrice);
+  const [marketMove, setMarketMove] = useState(null);
+  useEffect(() => {
+    const previous = previousMarketPrice.current;
+    previousMarketPrice.current = marketPrice;
+    if (marketPrice === null || previous === null || marketPrice === previous) return;
+    setMarketMove((last) => ({
+      dir: marketPrice > previous ? "up" : "down",
+      delta: marketPrice - previous,
+      tick: (last?.tick || 0) + 1
+    }));
+  }, [marketPrice]);
+
+  useEffect(() => {
+    drawPixelAvatar(canvasRef.current, config.itemId, config.rarityColor);
+  }, [config.itemId, config.rarityColor]);
+
+  const rateColor = winRate == null ? "" : winRate >= 80 ? "text-signal" : winRate >= 50 ? "text-gold" : "text-danger";
+  const rateBar = winRate == null ? "" : winRate >= 80 ? "bg-signal" : winRate >= 50 ? "bg-gold" : "bg-danger";
+  const lastWin = runtime.lastResult?.status === "filled" && isRecent(runtime.lastResult.at, 10_000);
+  const lastError = runtime.lastResult?.status === "rejected" && isRecent(runtime.lastResult.at, 12_000);
+
+  return (
+    <article
+      className={`target-card group overflow-hidden${compact ? " target-card-compact" : ""}`}
+      data-state={state}
+      data-type={itemType}
+      data-item-id={config.itemId}
+      data-expanded={expanded ? "true" : undefined}
+      aria-label={`${label}, ${stateLabel(state)}`}
+    >
+      <span
+        className={`absolute inset-y-0 left-0 w-1.5 border-r-2 border-[#05030f] bg-line-strong group-data-[state=hot]:bg-gold group-data-[state=buying]:bg-info group-data-[state=filled]:bg-signal group-data-[state=error]:bg-danger group-data-[state=off]:bg-faint ${state === "hot" ? "hot-edge" : ""}`}
+        aria-hidden="true"
+      />
+
+      <div className="flex items-start gap-3">
+        <canvas
+          ref={canvasRef}
+          className="item-avatar h-12 w-12 shrink-0 bg-night-950 max-[359px]:hidden"
+          width="8"
+          height="8"
+          aria-hidden="true"
+          style={config.rarityColor ? { "--rarity": `#${config.rarityColor}` } : undefined}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="product-title line-clamp-2 min-w-0 text-[14px] leading-tight text-ink" title={label}>{label}</h3>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <span className="type-badge shrink-0" data-type={itemType} title="Marketplace item type">{itemTypeLabel(itemType)}</span>
+            <button
+              className="tap-pad -my-1 inline-flex min-h-6 items-center gap-1 whitespace-nowrap py-1 font-mono text-[12px] text-muted transition-colors hover:text-gold max-sm:min-h-9"
+              type="button"
+              title="Copy item ID"
+              aria-label={`Copy item id ${config.itemId}`}
+              onClick={async () => {
+                const ok = await copyText(config.itemId);
+                notify(ok ? "info" : "error", ok ? "ITEM ID COPIED" : "COPY FAILED", config.itemId);
+              }}
+            >
+              <code>{shortId(config.itemId)}</code>
+              <Icon name="i-copy" className="h-3 w-3" />
+            </button>
+            {reconciling ? (
+              <span
+                className="recon-chip shrink-0"
+                title={
+                  Number.isFinite(runtime.lastStock) && effectiveStock !== null
+                    ? `Reconciling a recent order: the market still shows ${formatInt(runtime.lastStock)}, but orders use the local remainder (${formatInt(effectiveStock)}) until the window closes.`
+                    : "Reconciling a recent order: orders do not trust the market stock until the window closes."
+                }
+              >
+                RECON
+              </span>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <span key={statePulse} className={`state-chip${statePulse ? " state-chip-pulse" : ""}`} data-state={state}>{stateLabel(state)}</span>
+          <label className="arm-toggle relative -m-2 inline-flex cursor-pointer items-center p-2" title="Arm or disarm this target">
+            <input
+              type="checkbox"
+              className="peer sr-only"
+              aria-label={`Arm ${label}`}
+              checked={Boolean(config.active)}
+              disabled={toggling}
+              onChange={async (event) => {
+                setToggling(true);
+                try {
+                  await onToggle(config, event.target.checked);
+                } finally {
+                  setToggling(false);
+                }
+              }}
+            />
+            <span className="switch" aria-hidden="true" />
+          </label>
+        </div>
+      </div>
+
+      {compact && !expanded ? (
+        <div className="grid grid-cols-3 gap-[2px] border-2 border-line bg-line max-[359px]:grid-cols-2">
+          <div className="bg-night-900/70 px-2 py-1.5">
+            <span className="label">Market</span>
+            <p className={`mt-0.5 font-mono text-[15px] font-bold leading-none tabular-nums ${hot ? "text-gold" : "text-info"}`}>
+              {Number.isFinite(runtime.lastPrice) ? fixedPrice(runtime.lastPrice) : "—"}
+            </p>
+          </div>
+          <div className="bg-night-900/70 px-2 py-1.5">
+            <span className="label">Target</span>
+            <p className="mt-0.5 font-mono text-[15px] font-bold leading-none tabular-nums text-gold">
+              {fixedPrice(targetPrice)}
+            </p>
+          </div>
+          <div className="bg-night-900/70 px-2 py-1.5 max-[359px]:col-span-2">
+            <span className="label">Profit</span>
+            <p className={`mt-0.5 font-mono text-[15px] font-bold leading-none tabular-nums ${profitClass(productProfit)}`}>
+              {formatSignedRlt(productProfit)}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {compact ? (
+        <button
+          className="target-expand"
+          type="button"
+          aria-expanded={expanded}
+          aria-label={expanded ? `Hide details for ${label}` : `Show details for ${label}`}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <span>{expanded ? "Hide details" : "Price chart & fills"}</span>
+          <Icon name="i-chevron" className={`h-3 w-3 chevron${expanded ? " rotate-90" : ""}`} />
+        </button>
+      ) : null}
+
+      {!compact || expanded ? (
+        <div className="target-details">
+      <TrendChip trend={runtime.trend} />
+
+      <div className="grid grid-cols-2 gap-[2px] border-2 border-line bg-line">
+        <div className="bg-info/5 px-2.5 py-2 sm:px-3">
+          <div
+            className="flex items-center gap-1"
+            title={
+              marketMove
+                ? `Last frame moved ${marketMove.dir === "up" ? "up" : "down"} ${fixedPrice(Math.abs(marketMove.delta))} RLT.`
+                : "Waiting for this item's next market frame."
+            }
+          >
+            <span className="label">Market</span>
+            {marketMove ? (
+              <span key={marketMove.tick} className="price-tick" data-dir={marketMove.dir}>
+                <Icon name={marketMove.dir === "up" ? "i-caret-up" : "i-caret-down"} className="h-2.5 w-2.5" />
+                <span className="sr-only">{`Price ${marketMove.dir} ${fixedPrice(Math.abs(marketMove.delta))} since the previous frame.`}</span>
+              </span>
+            ) : null}
+          </div>
+          <div className="mt-0.5 flex items-baseline gap-1">
+            <strong className={`font-mono text-[18px] font-bold leading-none tabular-nums min-[360px]:text-[20px] ${hot ? "text-gold" : "text-info"}`}>
+              {Number.isFinite(runtime.lastPrice) ? fixedPrice(runtime.lastPrice) : "—"}
+            </strong>
+            <span className="font-mono text-label text-faint">RLT</span>
+            {runtime.stale && Number.isFinite(runtime.seenAt) ? (
+              <span
+                className="ml-auto font-mono text-micro uppercase tracking-[0.08em] text-faint"
+                title={`Cached snapshot from ${relTime(runtime.seenAt)} — waiting for a live market frame`}
+              >
+                cached
+              </span>
+            ) : null}
+          </div>
+        </div>
+        <div
+          className="bg-gold/5 px-2.5 py-2 sm:px-3"
+          title="Maximum price per item. Orders are sent only when the cheapest listing is at or below it."
+        >
+          <div className="flex items-center justify-between gap-1">
+            <span className="label">Target</span>
+          </div>
+          <div className="mt-0.5 flex items-baseline gap-1">
+            <strong className="target-price font-mono text-[18px] font-bold leading-none tabular-nums text-gold min-[360px]:text-[20px]">
+              {fixedPrice(targetPrice)}
+            </strong>
+            <span className="font-mono text-[12px] text-faint">RLT</span>
+          </div>
+        </div>
+        <div
+          className="col-span-2 flex items-center justify-between gap-3 bg-gold/5 px-2.5 py-2 sm:px-3"
+          title="All-time profit for this product: (target price − buy price) × qty. Persisted across worker restarts and loot-log rotation."
+        >
+          <div className="min-w-0">
+            <span className="label">Profit · all time</span>
+            <div className="mt-0.5 flex items-baseline gap-1">
+              <strong className={`font-mono text-[18px] font-bold leading-none tabular-nums min-[360px]:text-[20px] ${profitClass(productProfit)}`}>
+                {formatSignedRlt(productProfit)}
+              </strong>
+              <span className="font-mono text-[12px] text-faint">RLT</span>
+            </div>
+          </div>
+          <div className="shrink-0 text-right font-mono text-[12px] uppercase leading-relaxed tracking-[0.08em] text-faint">
+            <p>{formatInt(productFills)} fills · {formatInt(productQty)} qty</p>
+            <p className="mt-0.5">{percentText(productMargin)} margin</p>
+          </div>
+        </div>
+      </div>
+
+      <div
+        className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-2 border-dashed border-line/80 px-2.5 py-1.5"
+        title={
+          runtime.allowedAt
+            ? `Allowed price band from the marketplace frame · updated ${relTime(runtime.allowedAt)}`
+            : "The worker has not received an allowed price band for this item yet."
+        }
+      >
+        <span className="label">Allowed range</span>
+        {hasRange ? (
+          <span className="flex items-baseline gap-1 font-mono text-[12px] tabular-nums text-ink-dim">
+            <b className="text-info">{rangeMin ?? "—"}</b>
+            <span className="text-faint">–</span>
+            <b className="text-pink">{rangeMax ?? "—"}</b>
+            <span className="text-[12px] uppercase tracking-wide text-faint">RLT</span>
+          </span>
+        ) : (
+          <span className="font-mono text-[12px] uppercase tracking-wide text-faint">Waiting for frame</span>
+        )}
+      </div>
+
+      <TargetPriceChart
+        history={runtime.history || []}
+        targetPrice={targetPrice}
+        itemId={config.itemId}
+        request={request}
+        label={label}
+      />
+
+      <div
+        className="space-y-1.5"
+        title="Winrate: fills with non-negative profit (zero included) divided by completed attempts. It comes from the persistent profit report for this target."
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="label">Winrate</span>
+          <span className={`font-mono text-[13px] font-bold tabular-nums ${rateColor}`}>
+            {winRate == null ? "—" : `${winRate}%`}
+          </span>
+        </div>
+        <div className="meter">
+          <i className={rateBar} style={{ "--meter-value": `${winRate ?? 0}%` }} />
+        </div>
+        <div className="flex items-center justify-between gap-2 font-mono text-[12px] uppercase tracking-[0.08em] text-faint">
+          <span>{stats.completed ? `${formatInt(stats.wins)} won · ${formatInt(stats.failures)} failed` : "No completed orders"}</span>
+          <span className="tabular-nums">{stats.wins}/{stats.completed}</span>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        <span className="tag">QTY <b>{formatInt(config.desiredQty)}</b></span>
+        <span className="tag">HIGH <b>{formatInt(config.highStockThreshold)}</b></span>
+        <span className="tag">MIN <b>{formatInt(config.minAcceptableQty)}</b></span>
+        <span className="tag">MAX <b>{fixedPrice(targetPrice * config.desiredQty * 2)}</b></span>
+      </div>
+
+      <div className="mt-auto flex items-end justify-between gap-3 border-t-2 border-line pt-2.5">
+        <span
+          className={`min-w-0 truncate font-mono text-[12px] uppercase tracking-[0.08em] ${
+            lastWin ? "text-signal" : lastError ? "text-danger" : "text-faint"
+          }`}
+        >
+          {lastText(config)}
+        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <a
+            className="icon-btn h-10 w-10 sm:h-8 sm:w-8"
+            href={marketplaceUrl(itemType, config.itemId)}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open on Rollercoin marketplace"
+            aria-label={`Open ${label} on the Rollercoin marketplace`}
+          >
+            <Icon name="i-external" className="h-3.5 w-3.5" />
+          </a>
+          <button className="icon-btn h-10 w-10 sm:h-8 sm:w-8" type="button" aria-label="Edit target" title="Edit target" onClick={() => onEdit(config)}>
+            <Icon name="i-edit" className="h-3.5 w-3.5" />
+          </button>
+          <button className="icon-btn icon-btn-danger h-10 w-10 sm:h-8 sm:w-8" type="button" aria-label="Delete target" title="Delete target" onClick={() => onDelete(config)}>
+            <Icon name="i-trash" className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+        </div>
+      ) : null}
+    </article>
+  );
+});
+
+export function TargetsPanel({ configs, reportByItem, search, typeFilter, statusFilter, onSearch, onTypeFilter, onStatusFilter, onAdd, onEdit, onDelete, onToggle, notify, request }) {
+  const compact = useMediaQuery("(max-width: 1023px)");
+  const batch = compact ? TARGET_BATCH_MOBILE : TARGET_BATCH_DESKTOP;
+  const [limit, setLimit] = useState(batch);
+  // Searching or switching a filter restarts from the top of the list.
+  useEffect(() => {
+    setLimit(batch);
+  }, [batch, search, typeFilter, statusFilter]);
+
+  const hasQuery = search.trim() !== "";
+  const filtered = filterTargets(configs, { search, typeFilter, statusFilter });
+  const counts = configs.reduce((tally, config) => {
+    const type = itemTypeOf(config);
+    tally[type] = (tally[type] || 0) + 1;
+    return tally;
+  }, {});
+  const statusCounts = countTargetsByStatus(configs);
+  const visible = filtered.slice(0, limit);
+  const hidden = filtered.length - visible.length;
+  const statusWord =
+    statusFilter === "active" ? "active " : statusFilter === "inactive" ? "inactive " : "";
+  // Empty states name the filter that emptied the list, so "no matches" never
+  // leaves the operator guessing whether the fleet is empty or just filtered.
+  const statusOnly = !hasQuery && typeFilter === "all";
+  const emptyTitle =
+    statusOnly && statusFilter === "active"
+      ? "No active targets"
+      : statusOnly && statusFilter === "inactive"
+        ? "No inactive targets"
+        : "No matches";
+  const emptyNote = hasQuery
+    ? `Nothing matches “${search}”. Try another label or item ID.`
+    : typeFilter !== "all"
+      ? `No ${statusWord}targets of type “${itemTypeLabel(typeFilter)}” are deployed.`
+      : statusFilter === "active"
+        ? "Every target is parked — arm one with its toggle to put it back to work."
+        : statusFilter === "inactive"
+          ? "Every target is armed — flip a card's toggle to park it here."
+          : "No targets match the current filters.";
+
+
+  return (
+    <section className="panel min-w-0 max-lg:order-1 lg:col-start-1 lg:row-start-3" data-accent="cyan">
+      <div className="panel-head flex-wrap gap-y-2">
+        <h2 id="target-fleet-title" tabIndex={-1} className="panel-title">
+          <Icon name="i-target" className="h-4 w-4 text-info" />
+          Target fleet
+          <span className="border-2 border-[#05030f] bg-info px-1.5 py-0.5 font-mono text-[12px] font-bold text-[#001a24]">
+            {configs.length}
+          </span>
+        </h2>
+        <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
+          <div className="relative min-w-0 flex-1 sm:w-52 sm:flex-none">
+            <Icon name="i-search" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
+            <input
+              className="input input-sm pl-8"
+              type="search"
+              enterKeyHint="search"
+              autoComplete="off"
+              value={search}
+              onChange={(event) => onSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") onSearch("");
+              }}
+              placeholder="Search"
+              aria-label="Search targets"
+            />
+          </div>
+          <button className="btn btn-primary btn-sm" type="button" onClick={onAdd}>
+            <Icon name="i-plus" className="h-3 w-3" /> Add target
+          </button>
+        </div>
+      </div>
+
+      {configs.length > 0 ? (
+        <>
+          <div
+            className="type-filter-row flex flex-nowrap items-center gap-1.5 border-b-2 border-line px-4 py-2.5 sm:flex-wrap"
+            role="group"
+            aria-label="Filter targets by status"
+          >
+            <span className="label mr-1">Status</span>
+            <button
+              className="type-filter"
+              data-status="all"
+              type="button"
+              title="Show every target, armed or parked"
+              aria-pressed={statusFilter === "all"}
+              onClick={() => onStatusFilter("all")}
+            >
+              all <span className="tabular-nums opacity-60">{formatInt(statusCounts.all)}</span>
+            </button>
+            <button
+              className="type-filter"
+              data-status="active"
+              type="button"
+              title="Armed targets: the worker hunts the market for them"
+              aria-pressed={statusFilter === "active"}
+              onClick={() => onStatusFilter(statusFilter === "active" ? "all" : "active")}
+            >
+              active <span className="tabular-nums opacity-60">{formatInt(statusCounts.active)}</span>
+            </button>
+            <button
+              className="type-filter"
+              data-status="inactive"
+              type="button"
+              title="Parked targets: disarmed, so the worker skips them"
+              aria-pressed={statusFilter === "inactive"}
+              onClick={() => onStatusFilter(statusFilter === "inactive" ? "all" : "inactive")}
+            >
+              inactive <span className="tabular-nums opacity-60">{formatInt(statusCounts.inactive)}</span>
+            </button>
+          </div>
+          <div className="type-filter-row flex flex-nowrap items-center gap-1.5 border-b-2 border-line px-4 py-2.5 sm:flex-wrap" role="group" aria-label="Filter targets by item type">
+            <span className="label mr-1">Type</span>
+            <button
+              className="type-filter"
+              data-type="all"
+              type="button"
+              aria-pressed={typeFilter === "all"}
+              onClick={() => onTypeFilter("all")}
+            >
+              all <span className="tabular-nums opacity-60">{configs.length}</span>
+            </button>
+            {ITEM_TYPE_ORDER.map((type) => (
+              <button
+                key={type}
+                className="type-filter"
+                data-type={type}
+                type="button"
+                aria-pressed={typeFilter === type}
+                onClick={() => onTypeFilter(typeFilter === type ? "all" : type)}
+              >
+                {itemTypeLabel(type)} <span className="tabular-nums opacity-60">{counts[type] || 0}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {configs.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
+          <span className="flex h-14 w-14 items-center justify-center border-2 border-[#05030f] bg-night-850 text-cyan shadow-[0_0_0_2px_var(--color-line-strong),4px_4px_0_#05030f]">
+            <Icon name="i-target" className="h-7 w-7" />
+          </span>
+          <div>
+            <p className="font-mono text-body font-semibold uppercase tracking-[0.14em] text-ink-dim">No targets deployed</p>
+            <p className="mx-auto mt-1 max-w-sm text-body leading-relaxed text-faint">
+              Add an item ID, set your price ceiling, and the worker will hunt the market for you.
+            </p>
+          </div>
+          <button className="btn btn-primary btn-sm" type="button" onClick={onAdd}>
+            <Icon name="i-plus" className="h-3 w-3" /> Deploy first target
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 p-4 xl:grid-cols-2">
+          {filtered.length === 0 ? (
+            <div className="col-span-full flex flex-col items-center gap-2 py-10 text-center">
+              <p className="font-mono text-body font-semibold uppercase tracking-[0.14em] text-ink-dim">{emptyTitle}</p>
+              <p className="max-w-sm text-body leading-relaxed text-faint">{emptyNote}</p>
+            </div>
+          ) : (
+            visible.map((config) => (
+              <TargetCard
+                key={config.itemId}
+                config={config}
+                product={reportByItem?.[String(config.itemId).toLowerCase()] || null}
+                onEdit={onEdit}
+                onDelete={onDelete}
+                onToggle={onToggle}
+                notify={notify}
+                request={request}
+                compact={compact}
+              />
+            ))
+          )}
+        </div>
+      )}
+      {filtered.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-line bg-night-900/70 px-4 py-3">
+          <span role="status" className="font-mono text-[12px] font-semibold uppercase tracking-[0.08em] text-ink-dim">
+            Showing {formatInt(visible.length)} of {formatInt(filtered.length)}
+          </span>
+          {hidden > 0 ? (
+            <button
+              className="btn btn-signal btn-sm font-bold"
+              type="button"
+              onClick={() => setLimit((value) => value + (compact ? TARGET_BATCH_MOBILE : TARGET_BATCH_DESKTOP))}
+            >
+              Show {formatInt(Math.min(hidden, compact ? TARGET_BATCH_MOBILE : TARGET_BATCH_DESKTOP))} more
+              <Icon name="i-arrow-down" className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}

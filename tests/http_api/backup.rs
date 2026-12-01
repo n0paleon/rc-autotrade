@@ -46,7 +46,7 @@ async fn backup_endpoints_never_export_or_import_live_mode() {
     let base = spawn_worker(dir.clone(), upstream).await;
     let client = reqwest::Client::new();
 
-    // A fresh worker starts armed live. The portable export must not carry it.
+    // A fresh worker starts in shadow. The portable export must not carry it.
     let state: Value = client
         .get(format!("{base}/api/state"))
         .bearer_auth(TOKEN)
@@ -56,7 +56,7 @@ async fn backup_endpoints_never_export_or_import_live_mode() {
         .json()
         .await
         .unwrap();
-    assert_eq!(state["settings"]["mode"], "live");
+    assert_eq!(state["settings"]["mode"], "shadow");
 
     let response = client
         .get(format!("{base}/api/backup"))

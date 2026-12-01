@@ -46,6 +46,9 @@ use session::tick_session;
 pub struct Worker {
     pub feed: FeedHandle,
     pub keepalive: Arc<KeepaliveService>,
+    /// Purchases that outlive the frame that spawned them, drained on stop.
+    tasks: Arc<crate::tasks::TaskTracker>,
+    logger: Arc<crate::logger::Logger>,
     feed_task: JoinHandle<()>,
     ticker: JoinHandle<()>,
     sampler: JoinHandle<()>,
@@ -265,6 +268,26 @@ impl Worker {
                     Err(error) => maintenance_state.logger.warn("store", error),
                 }
 
+                // The loot log is the other unbounded table: age, row cap and
+                // the raw-payload window are all enforced here, chunked, so a
+                // large backlog never blocks order recording for long.
+                let orders = crate::blocking::run(|| {
+                    let mut store = lock(&maintenance_state.store);
+                    store.prune_orders_budgeted(Duration::from_millis(
+                        crate::constants::PRICE_PRUNE_TICK_BUDGET_MS,
+                    ))
+                });
+                match orders {
+                    Ok((0, 0)) => {}
+                    Ok((deleted, cleared)) => maintenance_state.logger.info(
+                        "store",
+                        format!(
+                            "loot log retention: removed {deleted} old order(s), cleared {cleared} stored payload(s)"
+                        ),
+                    ),
+                    Err(error) => maintenance_state.logger.warn("store", error),
+                }
+
                 // Fresh databases are created with `auto_vacuum=INCREMENTAL`;
                 // hand back whatever the sweep just freed. Bounded to a fixed
                 // page count so the reclaim is never a long write transaction.
@@ -353,6 +376,8 @@ impl Worker {
         Self {
             feed,
             keepalive,
+            tasks: state.tasks.clone(),
+            logger: state.logger.clone(),
             feed_task,
             ticker,
             sampler,
@@ -378,6 +403,25 @@ impl Worker {
         // Give the feed a moment to close cleanly.
         tokio::time::sleep(Duration::from_millis(150)).await;
         self.feed_task.abort();
+
+        // The feed is down, so no new purchase can be spawned. Wait for the
+        // ones already accepted by the engine: aborting them here is what used
+        // to drop a confirmed order from the loot log on SIGTERM.
+        let remaining = self
+            .tasks
+            .drain(Duration::from_millis(
+                crate::constants::PURCHASE_DRAIN_TIMEOUT_MS,
+            ))
+            .await;
+        if remaining > 0 {
+            self.logger.warn(
+                "worker",
+                format!(
+                    "shutdown: {remaining} purchase task(s) still running after {}ms; they may not be recorded",
+                    crate::constants::PURCHASE_DRAIN_TIMEOUT_MS
+                ),
+            );
+        }
         self.ticker.abort();
         self.sampler.abort();
         self.maintenance.abort();

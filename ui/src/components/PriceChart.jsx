@@ -563,6 +563,20 @@ function PriceDetailModal({
 const INLINE_PERIOD = "1";
 const INLINE_BUCKET = "30m";
 
+/**
+ * Server-side point cap for the detail fetch. The client re-buckets the series
+ * locally with `bucketPrice`, so the server cap only has to preserve the
+ * envelope (low/high band) and the close shape — not the final bucket width.
+ * Deriving it from `days` alone (never from the selected bucket frame) keeps
+ * the fetch effect independent of the bucket control, so switching buckets
+ * stays refetch-free. 1D keeps the raw 1-minute resolution; 3D and 7D fold to
+ * at most 4320 / 5040 points respectively.
+ */
+function detailMaxPoints(days) {
+  if (days <= 1) return null;
+  return days <= 3 ? 4320 : 5040;
+}
+
 export default function PriceChart({ history, targetPrice, itemId, request, label }) {
   const [period, setPeriod] = useState(INLINE_PERIOD);
   const [bucket, setBucket] = useState(INLINE_BUCKET);
@@ -597,8 +611,11 @@ export default function PriceChart({ history, targetPrice, itemId, request, labe
     setStatus("loading");
     const load = async () => {
       try {
+        const cap = detailMaxPoints(days);
         const data = await request(
-          `/api/price-history?itemId=${encodeURIComponent(itemId)}&days=${days}`
+          `/api/price-history?itemId=${encodeURIComponent(itemId)}&days=${days}${
+            cap ? `&maxPoints=${cap}` : ""
+          }`
         );
         if (!alive) return;
         setStored(Array.isArray(data?.points) ? data.points : []);

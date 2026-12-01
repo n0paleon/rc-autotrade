@@ -74,7 +74,7 @@ async fn run() -> Result<(), String> {
     let generated = store.ensure_worker_token(&config.worker_token)?;
 
     let mut engine = Engine::new(rollercoin_worker::engine::wall_clock(), logger.clone());
-    let restored = engine.hydrate_market(&store);
+    let restored = engine.hydrate_market(&store)?;
     if restored == 0 {
         logger.debug("engine", "no cached market snapshots to restore");
     }

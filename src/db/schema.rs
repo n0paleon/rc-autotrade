@@ -33,8 +33,9 @@ CREATE TABLE IF NOT EXISTS settings (
   auto_refresh          INTEGER NOT NULL DEFAULT 1,
   paused                INTEGER NOT NULL DEFAULT 0,
   -- Added in schema v8: the only field that decides behaviour. The two columns
-  -- above are kept in sync as mirrors for pre-v8 readers.
-  mode                  TEXT NOT NULL DEFAULT 'live',
+  -- above are kept in sync as mirrors for pre-v8 readers. The default is
+  -- shadow so a row inserted without an explicit mode can never arm trading.
+  mode                  TEXT NOT NULL DEFAULT 'shadow',
   -- Added after schema v8: percentage of headroom added to the purchase
   -- request's totalPrice so the marketplace can fill the whole order instead of
   -- a partial slice.

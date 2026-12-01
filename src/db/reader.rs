@@ -55,11 +55,11 @@ impl ReadDb {
         read(&lock(&self.conn))
     }
 
-    pub fn price_series(&self, item_id: &str, since: i64) -> Vec<PriceSeriesPoint> {
+    pub fn price_series(&self, item_id: &str, since: i64) -> Result<Vec<PriceSeriesPoint>, String> {
         self.with(|conn| price_series(conn, item_id, since))
     }
 
-    pub fn history_count(&self) -> i64 {
+    pub fn history_count(&self) -> Result<i64, String> {
         self.with(history_count)
     }
 
@@ -71,7 +71,7 @@ impl ReadDb {
         self.with(|conn| order_detail(conn, id))
     }
 
-    pub fn benchmark_samples(&self, limit: usize) -> Vec<crate::benchmark::Sample> {
+    pub fn benchmark_samples(&self, limit: usize) -> Result<Vec<crate::benchmark::Sample>, String> {
         self.with(|conn| benchmark_samples(conn, limit))
     }
 
@@ -80,7 +80,7 @@ impl ReadDb {
         since: i64,
         until: i64,
         limit: usize,
-    ) -> Vec<crate::benchmark::Sample> {
+    ) -> Result<Vec<crate::benchmark::Sample>, String> {
         self.with(|conn| benchmark_samples_between(conn, since, until, limit))
     }
 }
@@ -127,7 +127,7 @@ mod tests {
             .expect("write point");
 
         // A reader opened against the same file sees the committed row.
-        let series = reader.price_series("item-a", 0);
+        let series = reader.price_series("item-a", 0).expect("series");
         assert_eq!(series.len(), 1);
         assert_eq!(series[0].price, 0.25);
 
@@ -166,8 +166,40 @@ mod tests {
         let from_reader = reader.history_page(HistoryQuery::default()).expect("page");
         assert_eq!(from_reader.total, from_writer.total);
         assert_eq!(from_reader.entries.len(), from_writer.entries.len());
-        assert_eq!(reader.history_count(), store.history_count());
         assert!(reader.order_detail("o1").expect("detail").is_some());
+        assert_eq!(
+            reader.history_count().expect("count"),
+            store.history_count()
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    use crate::store::Store;
+
+    #[test]
+    fn the_replica_reports_a_failed_read_instead_of_returning_empty_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "rc-reader-error-{}-{}",
+            std::process::id(),
+            crate::store::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let logger = std::sync::Arc::new(crate::logger::Logger::new("error"));
+        let store = Store::open(dir.clone(), logger).expect("store");
+        let reader = ReadDb::open(&dir, None).expect("reader");
+        store
+            .db
+            .execute_batch("DROP TABLE price_points")
+            .expect("drop table");
+        assert!(
+            reader.price_series("missing", 0).is_err(),
+            "a broken read must surface as an error, not an empty series"
+        );
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }

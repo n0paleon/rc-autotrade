@@ -1,5 +1,7 @@
 use std::sync::Arc;
+use std::time::Duration;
 
+use crate::constants::{ORDER_RETENTION_DAYS, RAW_EVENTS_RETENTION_DAYS};
 use crate::logger::Logger;
 use crate::store::{HistoryQuery, Store, make_entry, now_ms};
 
@@ -427,4 +429,205 @@ fn rejects_duplicate_order_ids_gracefully() {
         .add_history(make_entry("same", "item-1", "Hashboard", "filled", 1, at))
         .unwrap();
     assert!(store.has_order("same"));
+}
+
+#[test]
+fn loot_log_retention_drops_old_rows_and_keeps_the_cache_in_step() {
+    let mut store = store("history-retention");
+    let now = now_ms();
+    let old = now - (ORDER_RETENTION_DAYS + 1) * 86_400_000;
+    for index in 0..10 {
+        store
+            .add_history(make_entry(
+                &format!("old-{index}"),
+                "6319f7baa8ce530569ed16b9",
+                "Hashboard",
+                "filled",
+                1,
+                old + index * 60_000,
+            ))
+            .expect("old row");
+    }
+    store
+        .add_history(make_entry(
+            "fresh",
+            "6319f7baa8ce530569ed16b9",
+            "Hashboard",
+            "filled",
+            1,
+            now,
+        ))
+        .expect("fresh row");
+    assert_eq!(store.state.history_total, 11);
+
+    let (deleted, cleared) = store
+        .prune_orders_budgeted(Duration::MAX)
+        .expect("retention");
+    assert_eq!(deleted, 10);
+    assert_eq!(cleared, 0, "the payload scrub only touches raw_events");
+    assert_eq!(store.state.history_total, 1, "the cache follows the sweep");
+
+    let page = store.history_page(HistoryQuery::default()).expect("page");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].id, "fresh");
+}
+
+#[test]
+fn the_raw_payload_window_keeps_the_row_and_its_outcome() {
+    let mut store = store("history-raw-window");
+    let now = now_ms();
+    let stale = now - (RAW_EVENTS_RETENTION_DAYS + 1) * 86_400_000;
+    let mut entry = make_entry(
+        "stale",
+        "6319f7baa8ce530569ed16b9",
+        "Hashboard",
+        "filled",
+        1,
+        stale,
+    );
+    entry.raw_events = crate::raw_events::sanitize(&serde_json::json!({
+        "priceEvent": { "cmd": "marketplace_orders_update" }
+    }));
+    store.add_history(entry).expect("stale row");
+    let mut fresh = make_entry(
+        "fresh",
+        "6319f7baa8ce530569ed16b9",
+        "Hashboard",
+        "filled",
+        1,
+        now,
+    );
+    fresh.raw_events = crate::raw_events::sanitize(&serde_json::json!({
+        "priceEvent": { "cmd": "marketplace_orders_update" }
+    }));
+    store.add_history(fresh).expect("fresh row");
+
+    let (deleted, cleared) = store
+        .prune_orders_budgeted(Duration::MAX)
+        .expect("retention");
+    assert_eq!(deleted, 0, "the row itself is inside the retention");
+    assert_eq!(cleared, 1);
+
+    // The stale row survives with its outcome, but without the payload.
+    let detail = store.order_detail("stale").expect("detail").expect("row");
+    assert_eq!(detail.status, "filled");
+    assert!(detail.raw_events.is_none());
+    let fresh = store.order_detail("fresh").expect("detail").expect("row");
+    assert!(fresh.raw_events.is_some());
+    assert_eq!(store.state.history_total, 2);
+}
+
+#[test]
+fn the_row_cap_drops_the_oldest_entries_first() {
+    let mut store = store("history-cap");
+    let now = now_ms();
+    for index in 0..10 {
+        store
+            .add_history(make_entry(
+                &format!("row-{index}"),
+                "6319f7baa8ce530569ed16b9",
+                "Hashboard",
+                "filled",
+                1,
+                now - (10 - index) * 60_000,
+            ))
+            .expect("row");
+    }
+    // The test uses its own limit; the shipped cap is ORDER_MAX_ROWS.
+    let deleted = store.trim_orders_over(4).expect("trim");
+    assert_eq!(deleted, 6);
+    assert_eq!(store.state.history_total, 4);
+
+    let page = store.history_page(HistoryQuery::default()).expect("page");
+    let ids: Vec<&str> = page.entries.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["row-9", "row-8", "row-7", "row-6"]);
+}
+
+#[test]
+fn a_plain_page_reports_the_cached_total_without_counting() {
+    let mut store = store("history-hint");
+    for index in 0..3 {
+        store
+            .add_history(make_entry(
+                &format!("hint-{index}"),
+                "6319f7baa8ce530569ed16b9",
+                "Hashboard",
+                "filled",
+                1,
+                now_ms() + index as i64,
+            ))
+            .expect("row");
+    }
+    // A deliberately wrong hint proves the page trusts it for an unfiltered
+    // query (that is the whole point: no COUNT over a large log).
+    let hinted = store
+        .history_page(HistoryQuery {
+            total_hint: Some(999),
+            ..Default::default()
+        })
+        .expect("hinted page");
+    assert_eq!(hinted.total, 999);
+
+    // A filtered search must still count its own matches.
+    let filtered = store
+        .history_page(HistoryQuery {
+            q: "no-such-label".into(),
+            total_hint: Some(999),
+            ..Default::default()
+        })
+        .expect("filtered page");
+    assert_eq!(filtered.total, 0);
+}
+
+#[test]
+fn the_cached_total_survives_a_reopen() {
+    let dir = temp_dir("history-total-reopen");
+    let logger = Arc::new(Logger::new("error"));
+    {
+        let mut store = Store::open(dir.clone(), logger.clone()).expect("store");
+        for index in 0..4 {
+            store
+                .add_history(make_entry(
+                    &format!("reopen-{index}"),
+                    "6319f7baa8ce530569ed16b9",
+                    "Hashboard",
+                    "filled",
+                    1,
+                    now_ms() + index as i64,
+                ))
+                .expect("row");
+        }
+        assert_eq!(store.state.history_total, 4);
+    }
+    let reopened = Store::open(dir, logger).expect("reopen");
+    assert_eq!(reopened.state.history_total, 4);
+}
+
+#[test]
+fn a_failed_read_is_reported_instead_of_looking_empty() {
+    // `warn` so the throttled read-error line reaches the ring buffer.
+    let logger = Arc::new(Logger::new("warn"));
+    let store = Store::open(temp_dir("history-read-error"), logger).expect("store");
+    // Simulate a database that refuses to answer.
+    store
+        .db
+        .execute_batch("DROP TABLE orders")
+        .expect("drop table");
+
+    // The in-memory API still has to keep running, but it must say why it is
+    // returning "nothing" instead of pretending the log is empty.
+    assert!(!store.has_order("missing"));
+    let page = store.history_page(HistoryQuery::default());
+    assert!(
+        page.is_err(),
+        "a failed page must not read as an empty page"
+    );
+    // The throttled warning reached the log buffer the deck shows.
+    let logged = store
+        .logger()
+        .recent(32)
+        .iter()
+        .any(|entry| entry["message"].as_str().unwrap_or("").contains("loot log"));
+    assert!(logged, "the failed read must be logged");
 }

@@ -26,9 +26,9 @@ fn attempted_qty(entry: &OrderEntry) -> i64 {
 // Free functions so the writer (boot hydration, tests) and the read-only
 // replica used by the HTTP endpoints share one statement.
 
-pub(crate) fn history_count(conn: &Connection) -> i64 {
+pub(crate) fn history_count(conn: &Connection) -> Result<i64, String> {
     conn.query_row("SELECT COUNT(*) FROM orders", [], |row| row.get(0))
-        .unwrap_or(0)
+        .map_err(|e| format!("could not count the loot log: {e}"))
 }
 
 /// One page of the permanent loot log, newest first.
@@ -53,6 +53,7 @@ pub(crate) fn history_page(conn: &Connection, query: HistoryQuery) -> Result<His
         .limit
         .unwrap_or(LOOT_LOG_PAGE_SIZE)
         .clamp(1, LOOT_LOG_MAX_PAGE_SIZE);
+    let unfiltered = term.is_empty() && status.is_empty() && profit.is_empty();
 
     let cursor = query.before_at > 0 && !query.before_id.is_empty();
     let skip = if cursor { 0 } else { query.offset.max(0) };
@@ -117,33 +118,38 @@ pub(crate) fn history_page(conn: &Connection, query: HistoryQuery) -> Result<His
             .map_err(|e| format!("could not decode history: {e}"))?
     };
 
-    let total: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM orders
+    let total: i64 = match (unfiltered, query.total_hint) {
+        // The handler keeps an up-to-date row count, so a plain page does not
+        // pay for a full-index COUNT.
+        (true, Some(hint)) => hint,
+        _ => conn
+            .query_row(
+                "SELECT COUNT(*) FROM orders
              WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
                AND (?2 = '' OR status = ?2)
                AND (?3 = '' OR (?3 = 'positive' AND profit_rlt > 0)
                     OR (?3 = 'negative' AND profit_rlt < 0))",
-            params![
-                if term.is_empty() {
-                    String::new()
-                } else {
-                    format!("%{}%", escape_like(&term))
-                },
-                if query.status == "filled" || query.status == "failed" {
-                    query.status
-                } else {
-                    String::new()
-                },
-                if query.profit == "positive" || query.profit == "negative" {
-                    query.profit
-                } else {
-                    String::new()
-                }
-            ],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+                params![
+                    if term.is_empty() {
+                        String::new()
+                    } else {
+                        format!("%{}%", escape_like(&term))
+                    },
+                    if query.status == "filled" || query.status == "failed" {
+                        query.status
+                    } else {
+                        String::new()
+                    },
+                    if query.profit == "positive" || query.profit == "negative" {
+                        query.profit
+                    } else {
+                        String::new()
+                    }
+                ],
+                |row| row.get(0),
+            )
+            .unwrap_or(0),
+    };
 
     let has_more = rows.len() > page_size;
     Ok(HistoryPage {
@@ -239,12 +245,24 @@ impl Store {
         .map_err(|e| format!("could not write stats: {e}"))?;
         tx.commit()
             .map_err(|e| format!("could not commit order: {e}"))?;
+        self.state.history_total += 1;
         Ok(())
     }
 
     pub fn has_order(&self, id: &str) -> bool {
+        match self.has_order_fallible(id) {
+            Ok(found) => found,
+            Err(error) => {
+                self.report_read_error("could not check the loot log for a duplicate", &error);
+                false
+            }
+        }
+    }
+
+    /// Fallible duplicate lookup. Callers that must not guess use this.
+    pub fn has_order_fallible(&self, id: &str) -> Result<bool, String> {
         if id.is_empty() {
-            return false;
+            return Ok(false);
         }
         self.db
             .query_row(
@@ -253,9 +271,8 @@ impl Store {
                 |_| Ok(()),
             )
             .optional()
-            .ok()
-            .flatten()
-            .is_some()
+            .map(|found| found.is_some())
+            .map_err(|e| format!("could not read order {id}: {e}"))
     }
 
     /// Updates late, non-blocking diagnostics without rewriting the loot row.
@@ -306,6 +323,16 @@ impl Store {
     }
 
     pub fn history_count(&self) -> i64 {
+        match history_count(&self.db) {
+            Ok(total) => total,
+            Err(error) => {
+                self.report_read_error("could not count the loot log", &error);
+                0
+            }
+        }
+    }
+
+    pub fn history_count_fallible(&self) -> Result<i64, String> {
         history_count(&self.db)
     }
 
@@ -529,5 +556,181 @@ impl Store {
             totals,
             items,
         }
+    }
+}
+
+// ── retention ───────────────────────────────────────────────────────────────
+
+use crate::constants::{
+    ORDER_MAX_ROWS, ORDER_PRUNE_CHUNK_MS, ORDER_RETENTION_DAYS, RAW_EVENTS_RETENTION_DAYS,
+};
+use std::time::{Duration, Instant};
+
+impl Store {
+    /// Oldest `at` in the loot log, if any. Served by the `orders_at` index.
+    fn oldest_order_at(&self) -> Option<i64> {
+        self.db
+            .query_row("SELECT MIN(at) FROM orders", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Deletes one contiguous slice of loot rows past the retention window.
+    ///
+    /// Time slices rather than `DELETE ... LIMIT` because the log has to stay
+    /// bounded without one multi-second statement under the store lock. The
+    /// cursor resumes the sweep on the next maintenance tick.
+    pub fn prune_orders_chunk(
+        &mut self,
+        cutoff_at: i64,
+        oldest: i64,
+    ) -> Result<(u64, bool), String> {
+        if oldest >= cutoff_at {
+            self.order_prune_cursor = 0;
+            return Ok((0, true));
+        }
+        let start = if self.order_prune_cursor <= 0 || self.order_prune_cursor > cutoff_at {
+            cutoff_at
+        } else {
+            self.order_prune_cursor
+        };
+        let lo = (start - ORDER_PRUNE_CHUNK_MS).max(oldest);
+        let deleted =
+            self.db
+                .execute(
+                    "DELETE FROM orders WHERE at >= ?1 AND at < ?2",
+                    params![lo, start],
+                )
+                .map_err(|e| format!("could not prune the loot log: {e}"))? as u64;
+        let done = lo <= oldest;
+        self.order_prune_cursor = if done { 0 } else { lo };
+        self.state.history_total = (self.state.history_total - deleted as i64).max(0);
+        Ok((deleted, done))
+    }
+
+    /// Clears the raw upstream payloads of rows older than the payload window.
+    ///
+    /// The row itself, its timings and its outcome stay: only
+    /// `timings`/`raw_events` consolidation is lost, which is what keeps the
+    /// average row small once a log is months old.
+    pub fn scrub_raw_events_chunk(
+        &mut self,
+        cutoff_at: i64,
+        oldest: i64,
+    ) -> Result<(u64, bool), String> {
+        if oldest >= cutoff_at {
+            self.raw_events_cursor = 0;
+            return Ok((0, true));
+        }
+        let start = if self.raw_events_cursor <= 0 || self.raw_events_cursor > cutoff_at {
+            cutoff_at
+        } else {
+            self.raw_events_cursor
+        };
+        let lo = (start - ORDER_PRUNE_CHUNK_MS).max(oldest);
+        let cleared =
+            self.db
+                .execute(
+                    "UPDATE orders SET raw_events = NULL
+                 WHERE at >= ?1 AND at < ?2 AND raw_events IS NOT NULL",
+                    params![lo, start],
+                )
+                .map_err(|e| format!("could not trim stored payloads: {e}"))? as u64;
+        let done = lo <= oldest;
+        self.raw_events_cursor = if done { 0 } else { lo };
+        Ok((cleared, done))
+    }
+
+    /// Enforces [`ORDER_MAX_ROWS`] by dropping the oldest rows.
+    ///
+    /// The cap is what keeps search and paging bounded at the 60 orders/minute
+    /// ceiling, where a purely time-based window could still be millions of
+    /// rows.
+    pub fn trim_orders_to_cap(&mut self) -> Result<u64, String> {
+        self.trim_orders_over(ORDER_MAX_ROWS)
+    }
+
+    /// Cap enforcement with an explicit limit, so the paging logic is testable
+    /// without inserting a full 200 000-row log.
+    pub(crate) fn trim_orders_over(&mut self, max_rows: i64) -> Result<u64, String> {
+        let mut deleted_total = 0u64;
+        loop {
+            let excess = self.state.history_total - max_rows;
+            if excess <= 0 {
+                break;
+            }
+            let batch = excess.min(10_000);
+            let deleted = self
+                .db
+                .execute(
+                    "DELETE FROM orders WHERE id IN (
+                         SELECT id FROM orders ORDER BY at ASC, id ASC LIMIT ?1
+                     )",
+                    params![batch],
+                )
+                .map_err(|e| format!("could not trim the loot log: {e}"))?
+                as u64;
+            if deleted == 0 {
+                // The cached count is ahead of the table (manual edit, restore
+                // from an older file); resync once instead of looping forever.
+                match history_count(&self.db) {
+                    Ok(total) => self.state.history_total = total,
+                    Err(error) => {
+                        self.report_read_error("could not resync the loot-log count", &error);
+                        self.state.history_total = 0;
+                    }
+                }
+                break;
+            }
+            deleted_total += deleted;
+            self.state.history_total = (self.state.history_total - deleted as i64).max(0);
+        }
+        Ok(deleted_total)
+    }
+
+    /// Runs every loot-log retention step for at most `budget`.
+    ///
+    /// Returns `(rows_deleted, payloads_cleared)`. Called at boot and from the
+    /// maintenance loop, so a large backlog is drained in bounded slices
+    /// instead of one long write transaction that would stall order recording.
+    pub fn prune_orders_budgeted(&mut self, budget: Duration) -> Result<(u64, u64), String> {
+        let started = Instant::now();
+        let now = now_ms();
+        let mut deleted = 0u64;
+        let mut cleared = 0u64;
+        let Some(oldest) = self.oldest_order_at() else {
+            self.order_prune_cursor = 0;
+            self.raw_events_cursor = 0;
+            return Ok((0, 0));
+        };
+
+        let raw_cutoff = now - RAW_EVENTS_RETENTION_DAYS * 86_400_000;
+        if oldest < raw_cutoff {
+            loop {
+                let (step, done) = self.scrub_raw_events_chunk(raw_cutoff, oldest)?;
+                cleared += step;
+                if done || started.elapsed() >= budget {
+                    break;
+                }
+            }
+        }
+
+        let age_cutoff = now - ORDER_RETENTION_DAYS * 86_400_000;
+        if oldest < age_cutoff {
+            loop {
+                let (step, done) = self.prune_orders_chunk(age_cutoff, oldest)?;
+                deleted += step;
+                if done || started.elapsed() >= budget {
+                    break;
+                }
+            }
+        }
+
+        if self.state.history_total > ORDER_MAX_ROWS && started.elapsed() < budget {
+            deleted += self.trim_orders_to_cap()?;
+        }
+        Ok((deleted, cleared))
     }
 }

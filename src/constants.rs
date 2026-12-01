@@ -65,6 +65,32 @@ pub const PRICE_PRUNE_BOOT_BUDGET_MS: u64 = 500;
 /// transaction.
 pub const VACUUM_RECLAIM_PAGES: i64 = 512;
 
+/// How long a loot-log row is kept. `orders` is the only table with no natural
+/// bound (price points are bounded by targets x retention), and every row
+/// carries the upstream payload, so an unbounded log eventually dominates the
+/// database. Aggregates live in `report_products`/`stats` and are unaffected.
+pub const ORDER_RETENTION_DAYS: i64 = 90;
+
+/// Hard row cap on the loot log, whichever comes first. At the 60 orders/minute
+/// ceiling a 90-day window would be millions of rows; this keeps search and
+/// paging bounded on a laptop.
+pub const ORDER_MAX_ROWS: i64 = 200_000;
+
+/// How long the raw upstream JSON columns are kept. The detail modal needs them
+/// for recent debugging; an old row keeps its timings and outcome but drops the
+/// payload, which is what makes the average row ~4x smaller.
+pub const RAW_EVENTS_RETENTION_DAYS: i64 = 7;
+
+/// One loot-log retention statement deletes at most this much stored time.
+/// Chunked for the same reason as the price sweep: a single large DELETE would
+/// hold the store lock the frame path needs.
+pub const ORDER_PRUNE_CHUNK_MS: i64 = 6 * 3_600_000;
+
+/// How long shutdown waits for purchase requests that are already in flight.
+/// An accepted order that never reaches the loot log is exactly the failure
+/// this budget prevents; a stuck upstream still cannot hold the process open.
+pub const PURCHASE_DRAIN_TIMEOUT_MS: u64 = 5_000;
+
 /// Free-page ratio above which the boot log points at a one-off `VACUUM`.
 /// Existing databases keep `auto_vacuum=0`, so they can only be converted
 /// while the worker is stopped.
@@ -135,6 +161,22 @@ pub const ITEM_EVENT_HISTORY_DAYS: i64 = 30;
 /// frame path only touches an in-memory map, like the event counter.
 pub const ITEM_EVENT_FLUSH_INTERVAL_MS: u64 = 15_000;
 
+/// Width of one rolled-up activity day for the item monitor.
+///
+/// The monitor keeps 5-minute buckets only for the newest
+/// `ITEM_EVENT_RAW_HOURS`; everything older is folded into one row per item per
+/// day. That keeps the in-memory map (and therefore every monitor request)
+/// bounded by `items x 31` instead of `items x 8 928`, without a second table.
+pub const ITEM_EVENT_DAY_MS: i64 = 86_400_000;
+
+/// How much raw 5-minute activity the monitor keeps in memory before rolling
+/// it up. 48 hours covers every rolling range the deck requests (1H/3H/12H/1D)
+/// with room to spare, while still bounding the map.
+pub const ITEM_EVENT_RAW_HOURS: i64 = 48;
+
+/// The raw window in milliseconds.
+pub const ITEM_EVENT_RAW_WINDOW_MS: i64 = ITEM_EVENT_RAW_HOURS * 3_600_000;
+
 /// How many item ids one activity response may return.
 pub const ITEM_ACTIVITY_LIMIT: usize = 250;
 
@@ -176,7 +218,9 @@ pub struct DefaultSettings {
 pub const DEFAULT_SETTINGS: DefaultSettings = DefaultSettings {
     delay_per_order: 200,
     max_orders_per_minute: 60,
-    mode: Mode::Live,
+    // A fresh install rehearses instead of trading. Arming live is a deliberate
+    // operator transition (shadow -> live), never a side effect of setup.
+    mode: Mode::Shadow,
     auto_refresh: true,
     // Off by default: an upgrade must not silently raise the price ceiling of
     // every order. The deck exposes it in CONFIG → Runtime config.
@@ -220,7 +264,7 @@ mod tests {
     fn defaults_are_safe() {
         assert_eq!(DEFAULT_SETTINGS.delay_per_order, 200);
         assert_eq!(DEFAULT_SETTINGS.max_orders_per_minute, 60);
-        assert_eq!(DEFAULT_SETTINGS.mode, Mode::Live);
+        assert_eq!(DEFAULT_SETTINGS.mode, Mode::Shadow);
         assert!(DEFAULT_SETTINGS.auto_refresh);
         assert_eq!(DEFAULT_SETTINGS.total_price_markup_pct, 0.0);
     }

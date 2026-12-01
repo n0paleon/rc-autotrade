@@ -119,7 +119,11 @@ pub(super) fn dispatch(state: &Arc<AppState>, events: Vec<EngineEvent>) {
             EngineEvent::Market(tick) => queue_market_tick(state, tick),
             EngineEvent::Submit(intent) => {
                 let state = state.clone();
-                tokio::spawn(async move {
+                let tasks = state.tasks.clone();
+                // Tracked, not just spawned: `Worker::stop` drains these so a
+                // request accepted upstream still gets its loot row before the
+                // process exits.
+                tasks.spawn(async move {
                     run_purchase(state, *intent).await;
                 });
             }

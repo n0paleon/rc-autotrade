@@ -57,6 +57,8 @@ pub struct AppState {
     /// instead of `store`, so decoding history never waits on — or blocks — the
     /// writer that the market frame path needs for every frame.
     pub read_db: Arc<crate::db::ReadDb>,
+    /// Purchase requests already in flight, so shutdown can wait for them.
+    pub tasks: Arc<crate::tasks::TaskTracker>,
     pub api: Arc<ApiClient>,
     pub item_info: Arc<ItemInfoService>,
     pub latency: Arc<Mutex<LatencyTracker>>,
@@ -130,6 +132,7 @@ impl AppState {
             store: Mutex::new(store),
             engine: Mutex::new(engine),
             read_db,
+            tasks: Arc::new(crate::tasks::TaskTracker::new()),
             api,
             item_info,
             latency,

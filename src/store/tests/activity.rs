@@ -569,3 +569,92 @@ fn item_events_are_pruned_outside_retention() {
         .unwrap();
     assert_eq!(stale_rows, 0);
 }
+
+#[test]
+fn buckets_that_leave_the_raw_window_are_rolled_into_days() {
+    let mut store = store("item-activity-roll");
+    let now = now_ms();
+    let old = now - 3 * 86_400_000;
+    // Six old frames inside one 5-minute bucket, three days ago.
+    for _ in 0..6 {
+        store.note_item_event("rolled", Some("miner"), old);
+    }
+    store.note_item_event("recent", Some("rack"), now - 1_000);
+
+    // The flush writes the rows and then folds the aged bucket into its day.
+    store.flush_item_events().expect("flush");
+    assert!(
+        store.item_events.keys().all(|(bucket, _)| {
+            *bucket + ITEM_EVENT_BUCKET_MS > now - crate::constants::ITEM_EVENT_RAW_WINDOW_MS
+        }),
+        "no raw bucket may stay older than the window"
+    );
+    assert!(
+        !store.item_days.is_empty(),
+        "the aged bucket belongs to a day"
+    );
+
+    // The monitor still counts it, from the daily rollup.
+    let report = store.item_activity(
+        &ItemActivityQuery {
+            since: old - 60_000,
+            until: now,
+            ..Default::default()
+        },
+        now,
+    );
+    let rolled = report
+        .rows
+        .iter()
+        .find(|row| row.item_id == "rolled")
+        .expect("rolled item");
+    assert_eq!(rolled.events, 6);
+    assert_eq!(
+        rolled.events_24h, 0,
+        "three days old is outside the heat window"
+    );
+
+    // And it is not double counted.
+    assert_eq!(store.item_activity_total(old - 60_000, now), 7);
+}
+
+#[test]
+fn a_restart_rebuilds_the_daily_rollup_from_sql() {
+    let dir = temp_dir("item-activity-days-reopen");
+    let logger = Arc::new(Logger::new("error"));
+    let now = now_ms();
+    let old = now - 5 * 86_400_000;
+    {
+        let mut store = Store::open(dir.clone(), logger.clone()).expect("store");
+        // Three buckets across two days, all older than the raw window.
+        for (index, at) in [old, old + ITEM_EVENT_BUCKET_MS, old + 86_400_000]
+            .iter()
+            .enumerate()
+        {
+            for _ in 0..=(index as i64) {
+                store.note_item_event("persisted-days", Some("miner"), *at);
+            }
+        }
+        store.flush_item_events().expect("flush");
+    }
+
+    let store = Store::open(dir, logger).expect("reopen");
+    assert!(
+        !store.item_days.is_empty(),
+        "the reopened store must describe the old frames"
+    );
+    let report = store.item_activity(
+        &ItemActivityQuery {
+            since: old - 60_000,
+            until: now,
+            ..Default::default()
+        },
+        now_ms(),
+    );
+    let row = report
+        .rows
+        .iter()
+        .find(|row| row.item_id == "persisted-days")
+        .expect("item survives the restart");
+    assert_eq!(row.events, 1 + 2 + 3);
+}
