@@ -54,10 +54,9 @@ pub(super) async fn system_view(_auth: Auth, State(state): State<Arc<AppState>>)
 }
 
 pub(super) async fn benchmark_view(_auth: Auth, State(state): State<Arc<AppState>>) -> Response {
-    let benchmark = {
-        let store = lock(&state.store);
-        state.benchmark_snapshot(&store)
-    };
+    // Rebuilt from the read-only replica, so the market frame path never waits
+    // for the timing decode.
+    let benchmark = state.benchmark_snapshot();
     Json(json!({ "ok": true, "benchmark": benchmark })).into_response()
 }
 
@@ -100,15 +99,16 @@ pub(super) async fn benchmark_history_view(
     let since = now - hours * 3_600_000;
 
     // Decoding up to 20k timing rows is not frame-sized work; yield the reactor
-    // thread while SQLite and the aggregation run.
+    // thread while SQLite and the aggregation run. The replica keeps this off
+    // the writer entirely, so an open benchmark chart cannot delay an order.
     let history = crate::blocking::run({
         let state = state.clone();
         let stage = stage.clone();
         move || {
-            let store = lock(&state.store);
             let samples =
-                store.benchmark_samples_between(since, now, benchmark::HISTORY_MAX_SAMPLES);
-            drop(store);
+                state
+                    .read_db
+                    .benchmark_samples_between(since, now, benchmark::HISTORY_MAX_SAMPLES);
             benchmark::history(&samples, since, now, bucket_ms, tz_offset_ms, &stage)
         }
     });

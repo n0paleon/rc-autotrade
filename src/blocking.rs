@@ -11,6 +11,12 @@
 //! the guard stays exactly where it is (nothing is moved between threads).
 //! It is only legal on the multi-threaded runtime, so current-thread runtimes
 //! (unit and HTTP tests) run the closure inline instead.
+//!
+//! Note what this helper does *not* do: it releases the reactor thread, never a
+//! mutex. History reads therefore run on the read-only replica
+//! ([`crate::db::ReadDb`]), `VACUUM INTO` snapshots run there too, and the
+//! retention sweep is chunked, so a blocking section that holds the store guard
+//! is now a short restore-style operation rather than a multi-second query.
 
 /// Runs `work`, yielding the reactor thread on a multi-threaded runtime.
 pub fn run<R>(work: impl FnOnce() -> R) -> R {

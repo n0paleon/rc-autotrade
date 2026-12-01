@@ -2,6 +2,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::store::Store;
+use crate::trend::Point;
 use crate::trend::TrendSignal;
 
 use super::Engine;
@@ -55,7 +56,25 @@ impl Engine {
         Self::compute_trend(&config, runtime, now, true)
     }
 
+    /// Full per-target runtime view, including the complete price series.
+    ///
+    /// Only the explicit `GET /api/state` (without `compact=1`) and the tests
+    /// use this. Everything that ships a snapshot to the browser or a socket
+    /// uses [`Self::runtime_snapshot_limited`] instead: a full 24 h series for
+    /// every target is up to `CONFIGS_MAX × PRICE_HISTORY_LIMIT` points, and
+    /// serialising that while holding the store mutex stalls the frame path.
     pub fn runtime_snapshot(&self, store: &Store) -> Value {
+        self.runtime_snapshot_limited(store, None)
+    }
+
+    /// Per-target runtime view with each price series cut to its newest
+    /// `history_limit` points **before** serialisation.
+    ///
+    /// Trimming the JSON afterwards (the old `trim_runtime_history` helper)
+    /// produced a small payload but still paid for turning every point into a
+    /// `serde_json::Value` while the store lock was held, which is exactly the
+    /// cost this limit avoids.
+    pub fn runtime_snapshot_limited(&self, store: &Store, history_limit: Option<usize>) -> Value {
         let mut out = serde_json::Map::new();
         // Only targets that still exist are exposed. Orphan runtimes are kept
         // for a grace period (see `prune_orphan_runtimes`) but never serialized,
@@ -66,13 +85,25 @@ impl Engine {
                 continue;
             };
             let label = label_for(Some(config), &key);
-            out.insert(key, runtime_json(runtime, label));
+            out.insert(key, runtime_json(runtime, label, history_limit));
         }
         Value::Object(out)
     }
 }
 
-pub(super) fn runtime_json(runtime: &Runtime, label: String) -> Value {
+/// Newest `limit` points of a series without allocating a second vector.
+fn history_tail(history: &[Point], limit: Option<usize>) -> &[Point] {
+    match limit {
+        Some(limit) if history.len() > limit => &history[history.len() - limit..],
+        _ => history,
+    }
+}
+
+pub(super) fn runtime_json(
+    runtime: &Runtime,
+    label: String,
+    history_limit: Option<usize>,
+) -> Value {
     let mut value = serde_json::Map::new();
     value.insert("label".into(), json!(label));
     value.insert("lastPrice".into(), json!(runtime.last_price));
@@ -86,7 +117,7 @@ pub(super) fn runtime_json(runtime: &Runtime, label: String) -> Value {
     value.insert("allowedAt".into(), json!(runtime.allowed_at));
     value.insert(
         "history".into(),
-        serde_json::to_value(&runtime.history).unwrap_or(Value::Null),
+        serde_json::to_value(history_tail(&runtime.history, history_limit)).unwrap_or(Value::Null),
     );
     value.insert(
         "lastFill".into(),

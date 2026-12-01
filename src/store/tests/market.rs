@@ -1,14 +1,25 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use rusqlite::params;
 
-use crate::constants::{EVENT_BUCKET_MS, PRICE_RETENTION_DAYS};
+use crate::constants::{EVENT_BUCKET_MS, PRICE_PRUNE_CHUNK_MS, PRICE_RETENTION_DAYS};
 use crate::logger::Logger;
 use crate::model::{MarketSnapshot, PriceBand, PriceSeriesPoint};
 use crate::store::state::MARKET_EVENT_SCOPE_KEY;
 use crate::store::{Store, event_bucket_at, now_ms};
 
 use super::{store, target, temp_dir};
+
+/// A flat band around `price`, for the price-point writes the sweep tests use.
+fn flat_band(price: f64) -> PriceBand {
+    PriceBand {
+        low: price,
+        high: price,
+        raw_low: price,
+        raw_high: price,
+    }
+}
 
 #[test]
 fn stores_market_snapshots_and_price_points() {
@@ -107,7 +118,7 @@ fn stores_market_snapshots_and_price_points() {
 
 #[test]
 fn prunes_price_points_outside_the_retention_window() {
-    let store = store("prune-price");
+    let mut store = store("prune-price");
     let item_id = "6319f7baa8ce530569ed16b9";
     let old = now_ms() - (PRICE_RETENTION_DAYS + 1) * 86_400_000;
     let recent = now_ms() - 86_400_000;
@@ -243,5 +254,149 @@ fn event_buckets_align_to_the_five_minute_grid() {
     assert_eq!(
         event_bucket_at(bucket + EVENT_BUCKET_MS),
         bucket + EVENT_BUCKET_MS
+    );
+}
+
+#[test]
+fn the_chunked_sweep_deletes_every_expired_point_and_resumes_after_a_budget() {
+    let mut store = store("prune-chunks");
+    let item_id = "6319f7baa8ce530569ed16b9";
+    let cutoff = now_ms() - PRICE_RETENTION_DAYS * 86_400_000;
+    // 12 hours of expired minutes, plus one row that must survive.
+    let expired_from = cutoff - 12 * 3_600_000;
+    for step in 0..720 {
+        let at = expired_from + step * 60_000;
+        store
+            .record_price_point(item_id, at, 0.1, flat_band(0.1), None)
+            .unwrap();
+    }
+    store
+        .record_price_point(item_id, cutoff + 60_000, 0.2, flat_band(0.2), None)
+        .unwrap();
+
+    // One chunk is six hours of buckets; the cursor must leave the rest.
+    let oldest = store.oldest_price_bucket().expect("oldest");
+    let (first, done) = store
+        .prune_price_history_chunk(cutoff, PRICE_PRUNE_CHUNK_MS, oldest)
+        .unwrap();
+    assert_eq!(first, 360, "six hours of one item");
+    assert!(!done, "six of twelve expired hours remain");
+
+    // Resuming continues where the previous chunk stopped.
+    let (second, done) = store
+        .prune_price_history_chunk(cutoff, PRICE_PRUNE_CHUNK_MS, oldest)
+        .unwrap();
+    assert_eq!(second, 360);
+    assert!(done);
+
+    let remaining = store.price_series(item_id, 0);
+    assert_eq!(remaining.len(), 1, "only the live row survives");
+    assert_eq!(remaining[0].bucket_at, cutoff + 60_000);
+    assert_eq!(
+        store.prune_price_history_budgeted(Duration::ZERO).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn a_budgeted_sweep_resumes_instead_of_restarting_at_the_cutoff() {
+    let mut store = store("prune-resume");
+    let item_id = "6319f7baa8ce530569ed16b9";
+    let cutoff = now_ms() - PRICE_RETENTION_DAYS * 86_400_000;
+    // Eighteen expired hours: three chunks of six.
+    let expired_from = cutoff - 18 * 3_600_000;
+    for step in 0..1_080 {
+        store
+            .record_price_point(
+                item_id,
+                expired_from + step * 60_000,
+                0.1,
+                flat_band(0.1),
+                None,
+            )
+            .unwrap();
+    }
+
+    // A zero budget performs exactly one chunk per call, and each call must
+    // make progress rather than re-deleting the same window.
+    let mut total = 0;
+    let mut per_round = Vec::new();
+    loop {
+        let removed = store.prune_price_history_budgeted(Duration::ZERO).unwrap();
+        if removed == 0 {
+            break;
+        }
+        per_round.push(removed);
+        total += removed;
+        assert!(per_round.len() <= 6, "the sweep stopped making progress");
+    }
+    assert_eq!(total, 1_080, "every expired point is deleted exactly once");
+    // Three full chunks plus at most one boundary sliver: the chunk edges are
+    // anchored to the cutoff, which is not aligned to a stored bucket.
+    assert!(
+        (3..=4).contains(&per_round.len()),
+        "unexpected chunking: {per_round:?}"
+    );
+    assert!(
+        per_round.iter().all(|removed| *removed > 0),
+        "every resumed call must make progress: {per_round:?}"
+    );
+    assert!(
+        per_round.iter().all(|removed| *removed <= 360),
+        "a chunk never exceeds six hours of one item: {per_round:?}"
+    );
+    assert!(store.price_series(item_id, 0).is_empty());
+}
+
+#[test]
+fn a_budgeted_sweep_with_no_expired_rows_does_no_work() {
+    let mut store = store("prune-clean");
+    store
+        .record_price_point(
+            "6319f7baa8ce530569ed16b9",
+            now_ms() - 60_000,
+            0.1,
+            flat_band(0.1),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        store.prune_price_history_budgeted(Duration::ZERO).unwrap(),
+        0
+    );
+    assert_eq!(store.price_series("6319f7baa8ce530569ed16b9", 0).len(), 1);
+}
+
+#[test]
+fn an_incremental_database_reclaims_pages_freed_by_the_sweep() {
+    let mut store = store("reclaim");
+    let item_id = "6319f7baa8ce530569ed16b9";
+    // A fresh database is created with `auto_vacuum=INCREMENTAL`, so pages
+    // freed by a delete can be handed back to the filesystem.
+    assert_eq!(crate::db::auto_vacuum_mode(&store.db), 2);
+    let cutoff = now_ms() - PRICE_RETENTION_DAYS * 86_400_000;
+    let expired_from = cutoff - 6 * 3_600_000;
+    for step in 0..720 {
+        store
+            .record_price_point(
+                item_id,
+                expired_from + step * 60_000,
+                0.1,
+                flat_band(0.1),
+                None,
+            )
+            .unwrap();
+    }
+    store.prune_price_history().unwrap();
+    let before = crate::db::page_stats(&store.db);
+    assert!(before.free > 0, "the sweep must leave free pages behind");
+    let reclaimed = store.reclaim_free_pages(64).unwrap();
+    let after = crate::db::page_stats(&store.db);
+    assert!(reclaimed > 0, "incremental vacuum returned nothing");
+    assert!(
+        after.free < before.free,
+        "free pages must shrink: {} -> {}",
+        before.free,
+        after.free
     );
 }

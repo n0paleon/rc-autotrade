@@ -100,16 +100,19 @@ pub(crate) async fn spawn_worker(data_dir: std::path::PathBuf, api_base: String)
     let api = Arc::new(ApiClient::with_default_timeout(&api_base));
     let item_info = Arc::new(ItemInfoService::new(api.clone(), logger.clone()));
     let system = Arc::new(Mutex::new(SystemMonitor::new(2_000, store.db_metrics())));
-    let state = Arc::new(AppState::new(
-        config(data_dir.clone(), api_base),
-        store,
-        engine,
-        api,
-        item_info,
-        latency,
-        system,
-        logger,
-    ));
+    let state = Arc::new(
+        AppState::new(
+            config(data_dir.clone(), api_base),
+            store,
+            engine,
+            api,
+            item_info,
+            latency,
+            system,
+            logger,
+        )
+        .expect("app state"),
+    );
     let app = router(state, data_dir.join("dist"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

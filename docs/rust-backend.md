@@ -97,8 +97,8 @@ Rollercoin session — two of either will duplicate orders.
 | Route | Rust | Notes |
 | --- | --- | --- |
 | `GET /api/health` | ✅ | unauthenticated, same shape |
-| `GET /api/state` | ✅ | full snapshot: gateway, session, latency, keepalive, system, configs, pending. `?compact=1` trims each target's price history to the newest 180 points; the UI uses this for boot/resync and backfills older points from `/api/price-history`. |
-| `GET /api/configs` | ✅ | `runtime` is filled by the engine once a target has seen a frame or a cached snapshot |
+| `GET /api/state` | ✅ | full snapshot: gateway, session, latency, keepalive, system, configs, pending. `?compact=1` caps each target's price series to the newest 180 points **before** it is serialised; the UI uses this for boot and the control socket uses the same bounded form for hello/resync, then backfills from `/api/price-history`. A non-compact request still returns the complete series for API consumers and is the only endpoint that serialises it. |
+| `GET /api/configs` | ✅ | `runtime` is filled by the engine once a target has seen a frame or a cached snapshot. Each price series is capped to its newest 180 points like the compact state snapshot; `?full=1` returns the complete series. |
 | `PUT /api/configs` | ✅ | same 422 `fields` map, bulk enrichment runs after the reply |
 | `POST /api/configs` | ✅ | 201 + label auto-enriched before the reply (1.5 s budget) |
 | `PATCH /api/configs/:id` | ✅ | merge semantics match `{...existing, ...body}`; enrichment follows async |
@@ -111,7 +111,7 @@ Rollercoin session — two of either will duplicate orders.
 | `GET /api/report` | ✅ | same derived columns |
 | `GET /api/events` | ➕ | Rust-only: marketplace-command counts (listing/price updates and fulfillment results) per 5-minute bucket for `?days=1..7`; the deck sums them into the chart timeframe in local time |
 | `GET /api/item-activity` | ➕ | Rust-only: market-frame counts **per item id** in 5-minute buckets over `?days=1..30` or an explicit `?since=&until=`. Takes `itemType` and `q` filters plus `limit` (default 25, max 250) and `offset`; answers a ranked page with `events`, `events24h` and a `tracked` fleet flag, alongside range-wide `totalRows`, `totalEvents` and `typeTotals` computed before filtering and paging. Ids never added to the target fleet are included; names come from the `item_catalog` cache, and a bounded, rotating batch of unresolved ids is looked up through `item-info` on each response |
-| `GET /api/price-history` | ➕ | Rust-only: one duration-weighted median close per minute plus its held and raw low/high bands for a single `itemId` over `?days=1..7`; the deck buckets them in local time and merges the live 24h window |
+| `GET /api/price-history` | ➕ | Rust-only: one duration-weighted median close per minute plus its held and raw low/high bands for a single `itemId` over `?days=1..7`; the deck buckets them in local time and merges the live 24h window. `?bucketMs=` folds the series server-side (close = bucket's last close, `l`/`h`/`rl`/`rh` = bucket extremes) and `?maxPoints=` picks a width that keeps the response under that count; both are opt-in, so the default is the stored 1-minute resolution. |
 | `GET /api/session` | ✅ | same preview/expires fields |
 | `POST /api/session` | ✅ | validated, `changed` flag |
 | `DELETE /api/session` | ✅ | clears all three credentials |
@@ -487,10 +487,37 @@ Control plane and durability:
 - A socket that lags the broadcast channel receives `{"type":"resync"}` and
   refreshes over HTTP. It no longer makes the server rebuild a full snapshot
   (every target's 24 h history) for one slow client.
-- Backup, restore, the hourly price prune, the WAL checkpoint and the orphan
-  sweep run through `blocking::run`, which uses `block_in_place` on the
-  multi-threaded runtime so `VACUUM INTO` and large `DELETE`s do not park a
-  reactor thread. Current-thread runtimes (tests) run the closure inline.
+- **The read path has its own SQLite connection.** `db::ReadDb` opens the same
+  file with `SQLITE_OPEN_READ_ONLY` (and no `query_only`, because SQLite
+  classifies `VACUUM INTO` as a write) and serves `/api/price-history`,
+  `/api/history`, `/api/history/:id`, `/api/benchmark`, `/api/benchmark/history`
+  and the backup export. WAL gives each statement a consistent snapshot, so
+  decoding a 10 080-point price series no longer holds the store mutex the
+  market frame path needs. Both connections share the same statement metrics.
+- **Snapshots are capped before they are encoded.** `Engine::runtime_snapshot_limited`
+  slices each runtime series to its newest `STATE_HISTORY_LIMIT` points and only
+  then serialises it; the compact `/api/state`, every `/api/configs` response,
+  the `configs` broadcast and the control socket's hello/resync all use it. The
+  old `trim_runtime_history` helper produced the same payload but paid for
+  encoding every point first.
+- **The retention sweep is chunked and time-boxed.** `price_points` is
+  `WITHOUT ROWID` and bundled SQLite has no `DELETE ... LIMIT`, so
+  `Store::prune_price_history_budgeted` walks backwards from the cutoff in
+  `PRICE_PRUNE_CHUNK_MS` slices, one short statement at a time, resuming on the
+  next maintenance tick after `PRICE_PRUNE_TICK_BUDGET_MS`. A multi-second
+  `DELETE` can no longer hold the store lock across a burst of orders.
+- **New databases self-reclaim.** A zero-length file opts into
+  `PRAGMA auto_vacuum=INCREMENTAL` before any table exists, and the maintenance
+  loop hands back `VACUUM_RECLAIM_PAGES` free pages per tick after a sweep. An
+  older database keeps `auto_vacuum=0`; when more than 10 % of its pages are
+  free the boot log prints the one-off offline `VACUUM` command instead of
+  stalling a live snipe.
+- Backup and restore still run through `blocking::run` (`block_in_place` on the
+  multi-threaded runtime); `VACUUM INTO` itself now runs on the replica, and a
+  restore's pre-import safety copy is written there before the writer is taken.
+- `GET /api/*` responses over 1 KiB are gzip-compressed. A 7-day price series is
+  ~1 MB of JSON and a non-compact state snapshot ~5 MB; both shrink roughly
+  tenfold on the wire. The SQLite download is excluded from compression.
 - The data directory is locked with an advisory file lock (`.worker.lock`). A
   second worker now fails at boot with an explicit message instead of trading
   against the same database (and duplicating orders).
@@ -506,8 +533,8 @@ Control plane and durability:
   a slow `SELECT` even when the query itself was microseconds. `GET
   /api/history/:id` loads them for the single row a detail modal opens.
 - `orders (at DESC, id DESC)` keeps the loot page sort-free, and
-  `price_points (bucket_at)` lets the hourly retention `DELETE` seek instead of
-  scanning every retained row.
+  `price_points (bucket_at)` lets each retention slice seek instead of scanning
+  every retained row.
 
 Price history:
 
@@ -537,7 +564,9 @@ Price history:
 
 Still open (deliberately unchanged): per-request auth rate limiting, loot-log
 retention plus `COUNT(*)` caching for a very large `orders` table, and a release
-profile with LTO.
+profile with LTO. A very large `orders` table is now the first thing to hit
+before price history does, because `price_points` growth is bounded by
+`CONFIGS_MAX × PRICE_RETENTION_DAYS × 1440` while every order is kept forever.
 
 ## 14. Early rearm and local reconciliation
 

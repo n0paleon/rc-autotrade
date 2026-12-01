@@ -228,3 +228,91 @@ async fn security_headers_match_the_reference_worker() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn price_history_serves_raw_minutes_and_folds_on_request() {
+    let dir = temp_dir();
+    let upstream_calls = Arc::new(Mutex::new(0));
+    let upstream = spawn_upstream(upstream_calls).await;
+
+    // Seed an hour of one-minute closes before the worker boots.
+    {
+        let logger = Arc::new(Logger::new("error"));
+        let store = Store::open(dir.clone(), logger).expect("store");
+        // Align to a five-minute edge so an hour is exactly twelve buckets.
+        let started = (now_ms() / 300_000) * 300_000 - 60 * 60_000;
+        for step in 0..60 {
+            let price = 0.01 + step as f64 * 0.0001;
+            store
+                .record_price_point(
+                    ITEM_ID,
+                    started + step * 60_000,
+                    price,
+                    rollercoin_worker::model::PriceBand {
+                        low: price * 0.9,
+                        high: price * 1.1,
+                        raw_low: price * 0.8,
+                        raw_high: price * 1.2,
+                    },
+                    None,
+                )
+                .expect("seed point");
+        }
+    }
+
+    let base = spawn_worker(dir.clone(), upstream).await;
+    let client = reqwest::Client::new();
+
+    // Default: the stored 1-minute resolution comes back untouched.
+    let raw: Value = client
+        .get(format!("{base}/api/price-history?itemId={ITEM_ID}&days=1"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(raw["bucketMs"], 60_000);
+    assert_eq!(raw["points"].as_array().unwrap().len(), 60);
+
+    // An explicit fold keeps the envelope and cuts the count.
+    let folded: Value = client
+        .get(format!(
+            "{base}/api/price-history?itemId={ITEM_ID}&days=1&bucketMs=300000"
+        ))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(folded["bucketMs"], 300_000);
+    let points = folded["points"].as_array().unwrap();
+    assert_eq!(points.len(), 12, "an hour folds into twelve 5m buckets");
+    // The last bucket's close is the newest minute, and the band is the union.
+    assert!(points[0]["l"].as_f64().unwrap() <= points[0]["p"].as_f64().unwrap());
+    assert!(points[0]["h"].as_f64().unwrap() >= points[0]["p"].as_f64().unwrap());
+    assert!(
+        points[11]["p"].as_f64().unwrap() > points[0]["p"].as_f64().unwrap(),
+        "closes stay ordered"
+    );
+
+    // `maxPoints` picks a width that keeps the response small.
+    let capped: Value = client
+        .get(format!(
+            "{base}/api/price-history?itemId={ITEM_ID}&days=1&maxPoints=10"
+        ))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(capped["points"].as_array().unwrap().len() <= 10);
+    assert!(capped["bucketMs"].as_i64().unwrap() >= 60_000);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

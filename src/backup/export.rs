@@ -1,3 +1,4 @@
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::constants::{APP_NAME, APP_VERSION};
@@ -68,11 +69,24 @@ fn order_json(entry: &OrderEntry) -> Value {
 
 /// Reads every portable row and wraps it in the versioned backup envelope.
 pub fn build_backup(store: &Store, include_credentials: bool, now: i64) -> Result<Value, String> {
-    let targets: Vec<Value> = store.state.configs.iter().map(target_json).collect();
+    build_backup_from(&store.db, &store.state, include_credentials, now)
+}
+
+/// Connection-agnostic export used by the HTTP endpoint.
+///
+/// The caller clones the in-memory [`crate::store::State`] under the store lock
+/// and then walks the loot log on the read-only replica, so a full export of a
+/// large log never blocks the market frame path.
+pub fn build_backup_from(
+    conn: &Connection,
+    state: &crate::store::State,
+    include_credentials: bool,
+    now: i64,
+) -> Result<Value, String> {
+    let targets: Vec<Value> = state.configs.iter().map(target_json).collect();
 
     let orders: Vec<Value> = {
-        let mut statement = store
-            .db
+        let mut statement = conn
             .prepare(
                 "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
                         target_price, profit_rlt, status, at, latency_ms, timings, raw_events,
@@ -124,8 +138,7 @@ pub fn build_backup(store: &Store, include_credentials: bool, now: i64) -> Resul
             .collect()
     };
 
-    let report_products: Vec<Value> = store
-        .state
+    let report_products: Vec<Value> = state
         .report
         .iter()
         .map(|(key, product)| {
@@ -145,9 +158,9 @@ pub fn build_backup(store: &Store, include_credentials: bool, now: i64) -> Resul
         })
         .collect();
 
-    let stats = store.state.stats;
-    let created_at: i64 = store.state.created_at;
-    let report_since = store.state.report_since.max(created_at);
+    let stats = state.stats;
+    let created_at: i64 = state.created_at;
+    let report_since = state.report_since.max(created_at);
 
     let mut payload = json!({
         "kind": BACKUP_KIND,
@@ -163,7 +176,7 @@ pub fn build_backup(store: &Store, include_credentials: bool, now: i64) -> Resul
         "data": {
             "createdAt": created_at,
             "reportSince": report_since,
-            "settings": settings_json(&store.state.settings),
+            "settings": settings_json(&state.settings),
             "targets": targets,
             "stats": stats,
             "reportProducts": report_products,
@@ -172,7 +185,7 @@ pub fn build_backup(store: &Store, include_credentials: bool, now: i64) -> Resul
     });
 
     if include_credentials {
-        let session = &store.state.session;
+        let session = &state.session;
         payload["credentials"] = json!({
             "session": {
                 "accessToken": session.access_token,
