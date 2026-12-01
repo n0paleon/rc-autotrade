@@ -17,30 +17,26 @@ use crate::engine::Engine;
 use crate::lock::lock;
 use crate::store::Store;
 
-/// Keeps only the newest price points in each target's runtime history.
-///
-/// A full 24 h window is ~1440 points per target, which dominates the boot
-/// snapshot once several targets are configured. The chart re-fetches older
-/// points from `/api/price-history` on demand.
-pub(super) fn trim_runtime_history(configs: &mut [Value], limit: usize) {
-    for config in configs {
-        let Some(history) = config
-            .get_mut("runtime")
-            .and_then(|runtime| runtime.get_mut("history"))
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-        if history.len() > limit {
-            let excess = history.len() - limit;
-            history.drain(0..excess);
-        }
-    }
-}
-
 impl AppState {
+    /// Full per-target view, complete price series included.
     pub fn configs_view(&self, store: &Store, engine: &Engine) -> Vec<Value> {
-        let mut runtime = engine.runtime_snapshot(store);
+        self.configs_view_limited(store, engine, None)
+    }
+
+    /// Per-target view with each target's price series cut to its newest
+    /// `history_limit` points before serialisation.
+    ///
+    /// The deck boot snapshot, every config mutation response and the config
+    /// broadcast use the limited form: a full 24 h series per target is
+    /// `CONFIGS_MAX × PRICE_HISTORY_LIMIT` points, and building that JSON while
+    /// holding the store + engine guards stalls the market frame path.
+    pub fn configs_view_limited(
+        &self,
+        store: &Store,
+        engine: &Engine,
+        history_limit: Option<usize>,
+    ) -> Vec<Value> {
+        let mut runtime = engine.runtime_snapshot_limited(store, history_limit);
         let mut runtime_entries = runtime.as_object_mut();
         store
             .state
@@ -64,12 +60,16 @@ impl AppState {
     }
 
     /// Rolling order-pipeline benchmark rebuilt from the loot log.
-    pub fn benchmark_snapshot(&self, store: &Store) -> Value {
+    ///
+    /// The read-only replica serves this: it is the only part of the snapshot
+    /// that touches SQLite, and keeping it off the writer means the frame path
+    /// never waits for it.
+    pub fn benchmark_snapshot(&self) -> Value {
         let now = now_ms();
         // `benchmark_samples` returns newest-first, so the Loot Log counter
         // can average the newest 30 orders straight from this slice — no
         // separate time-bounded query is needed any more.
-        let samples = store.benchmark_samples(benchmark::CAPACITY);
+        let samples = self.read_db.benchmark_samples(benchmark::CAPACITY);
         let mut snapshot = benchmark::snapshot(&samples, now);
         snapshot["recent"] = benchmark::recent(&samples, benchmark::RECENT_ORDERS);
         snapshot
@@ -125,20 +125,20 @@ impl AppState {
             "gateway": gateway,
             "session": store.session_status(),
             "latency": latency,
-            "benchmark": self.benchmark_snapshot(store),
+            "benchmark": self.benchmark_snapshot(),
             "keepalive": self
                 .keepalive_service()
                 .map(|service| service.stats_json())
                 .unwrap_or(Value::Null),
             "system": lock(&self.system).snapshot(),
             "settings": store.state.settings,
-            "configs": ({
-                let mut configs = self.configs_view(store, engine);
-                if compact {
-                    trim_runtime_history(&mut configs, STATE_HISTORY_LIMIT);
-                }
-                configs
-            }),
+            // The compact path must not serialise a full 24 h series per target
+            // only to throw the older points away afterwards.
+            "configs": self.configs_view_limited(
+                store,
+                engine,
+                compact.then_some(STATE_HISTORY_LIMIT),
+            ),
             "stats": store.state.stats,
             "report": store.report_view(),
             "history": store
@@ -174,21 +174,32 @@ pub(super) async fn state_view(
     let compact = params
         .get("compact")
         .is_some_and(|value| !matches!(value.as_str(), "0" | "false" | "no"));
-    let store = lock(&state.store);
-    let engine = lock(&state.engine);
     let mut body = if compact {
-        state.compact_snapshot(&store, &engine)
+        current_compact_snapshot(&state)
     } else {
-        state.snapshot(&store, &engine)
+        current_snapshot(&state)
     };
     body["ok"] = Value::Bool(true);
     Json(body).into_response()
 }
 
+/// Full snapshot: every target's complete price series.
+///
+/// Only the explicit non-compact `GET /api/state` needs this. Sockets and
+/// internal broadcasts use [`current_compact_snapshot`].
 pub(super) fn current_snapshot(state: &AppState) -> Value {
     let store = lock(&state.store);
     let engine = lock(&state.engine);
     state.snapshot(&store, &engine)
+}
+
+/// Bounded snapshot for control sockets: the same payload, with each target's
+/// price series cut to its newest [`STATE_HISTORY_LIMIT`] points before it is
+/// serialised.
+pub(super) fn current_compact_snapshot(state: &AppState) -> Value {
+    let store = lock(&state.store);
+    let engine = lock(&state.engine);
+    state.compact_snapshot(&store, &engine)
 }
 
 pub(super) fn gateway_snapshot(state: &AppState) -> Option<Value> {
@@ -206,6 +217,5 @@ pub(super) fn latency_snapshot(state: &AppState) -> Value {
 }
 
 pub(super) fn benchmark_snapshot(state: &AppState) -> Value {
-    let store = lock(&state.store);
-    state.benchmark_snapshot(&store)
+    state.benchmark_snapshot()
 }

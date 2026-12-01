@@ -9,7 +9,21 @@ use super::{BACKUP_DIRNAME, ParsedBackup, RESTORE_MODE, RestoreResult};
 
 /// Writes a consistent copy of the live database with `VACUUM INTO`.
 pub fn create_database_snapshot(store: &Store, prefix: &str, now: i64) -> Result<PathBuf, String> {
-    let dir = store.data_dir.join(BACKUP_DIRNAME);
+    create_database_snapshot_from(&store.db, &store.data_dir, prefix, now)
+}
+
+/// Connection-agnostic snapshot writer.
+///
+/// `VACUUM INTO` only reads the source database, so the HTTP export runs it on
+/// the read-only replica: a multi-second copy of a large database then never
+/// holds the writer that the frame path needs.
+pub fn create_database_snapshot_from(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    prefix: &str,
+    now: i64,
+) -> Result<PathBuf, String> {
+    let dir = data_dir.join(BACKUP_DIRNAME);
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
     #[cfg(unix)]
@@ -27,9 +41,7 @@ pub fn create_database_snapshot(store: &Store, prefix: &str, now: i64) -> Result
         file = dir.join(format!("{base}-{index}.db"));
     }
 
-    store
-        .db
-        .execute("VACUUM INTO ?1", params![file.to_string_lossy()])
+    conn.execute("VACUUM INTO ?1", params![file.to_string_lossy()])
         .map_err(|error| format!("Could not write the database snapshot: {error}"))?;
 
     #[cfg(unix)]
@@ -68,6 +80,11 @@ pub fn sanitize_snapshot_mode(path: &Path) -> Result<(), String> {
 }
 
 /// Replaces the portable tables with a validated backup inside one transaction.
+///
+/// `snapshot` writes a pre-import safety copy on the writer connection before
+/// the restore. The HTTP handler instead builds that copy on the read-only
+/// replica while the writer is still free, and calls
+/// [`restore_backup_with_snapshot`] directly.
 pub fn restore_backup(
     store: &mut Store,
     backup: &ParsedBackup,
@@ -80,7 +97,19 @@ pub fn restore_backup(
     } else {
         None
     };
+    restore_backup_with_snapshot(store, backup, restore_credentials, safety, now)
+}
 
+/// Restores a validated backup, reporting a safety copy that was created by the
+/// caller (normally from the read-only replica, so the writer is not blocked by
+/// `VACUUM INTO` while orders can still arrive).
+pub fn restore_backup_with_snapshot(
+    store: &mut Store,
+    backup: &ParsedBackup,
+    restore_credentials: bool,
+    safety: Option<PathBuf>,
+    now: i64,
+) -> Result<RestoreResult, String> {
     // `parse_backup` already strips the mode, but the enforcement lives here
     // too: `restore_backup` is the only function that writes the settings row,
     // and it must never write anything but shadow, even for a hand-built

@@ -1,38 +1,123 @@
-use rusqlite::params;
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, params};
 
 use crate::clock::now_ms;
-use crate::constants::PRICE_RETENTION_DAYS;
+use crate::constants::{PRICE_PRUNE_CHUNK_MS, PRICE_RETENTION_DAYS};
 use crate::model::{MarketSnapshot, PriceBand, PricePoint, PriceSeriesPoint};
 
 use super::Store;
+
+// ── read path ───────────────────────────────────────────────────────────────
+//
+// These free functions take the connection explicitly so the same SQL serves
+// both the writer (boot hydration, tests) and the read-only replica that the
+// HTTP endpoints use. The `Store` methods below are thin delegates kept for the
+// boot path and the existing tests.
+
+pub(crate) fn load_market_snapshots(conn: &Connection) -> Vec<MarketSnapshot> {
+    let mut statement = match conn.prepare(
+        "SELECT item_id, last_price, last_stock, allowed_price_min, allowed_price_max,
+                    allowed_at, item_type, seen_at FROM market_snapshot",
+    ) {
+        Ok(statement) => statement,
+        Err(_) => return Vec::new(),
+    };
+    let rows = statement.query_map([], |row| {
+        Ok(MarketSnapshot {
+            item_id: row.get(0)?,
+            last_price: row.get(1)?,
+            last_stock: row.get(2)?,
+            allowed_price_min: row.get(3)?,
+            allowed_price_max: row.get(4)?,
+            allowed_at: row.get(5)?,
+            item_type: row.get(6)?,
+            seen_at: row.get(7)?,
+        })
+    });
+    match rows {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub(crate) fn load_price_history(
+    conn: &Connection,
+    item_id: &str,
+    limit: usize,
+    since: i64,
+) -> Vec<PricePoint> {
+    let mut statement = match conn.prepare(
+        "SELECT item_id, bucket_at, price, low_price, high_price,
+                    raw_low_price, raw_high_price, fill_price, fill_qty, fill_approx
+             FROM price_points
+             WHERE item_id = ?1 AND (?2 = 0 OR bucket_at >= ?2)
+             ORDER BY bucket_at DESC LIMIT ?3",
+    ) {
+        Ok(statement) => statement,
+        Err(_) => return Vec::new(),
+    };
+    let rows = statement.query_map(params![item_id, since, limit as i64], |row| {
+        Ok(PricePoint {
+            item_id: row.get(0)?,
+            bucket_at: row.get(1)?,
+            price: row.get(2)?,
+            low_price: row.get(3)?,
+            high_price: row.get(4)?,
+            raw_low_price: row.get(5)?,
+            raw_high_price: row.get(6)?,
+            fill_price: row.get(7)?,
+            fill_qty: row.get(8)?,
+            fill_approx: row.get::<_, i64>(9)? != 0,
+        })
+    });
+    match rows {
+        Ok(rows) => {
+            let mut points: Vec<PricePoint> = rows.filter_map(Result::ok).collect();
+            points.reverse();
+            points
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Raw 1-minute closes (plus their held and raw low/high bands) for one item,
+/// oldest first. Unlike `load_price_history` this is not capped by the live
+/// chart window, so the 3d/7d periods can reach back into the retained week.
+pub(crate) fn price_series(conn: &Connection, item_id: &str, since: i64) -> Vec<PriceSeriesPoint> {
+    let mut statement = match conn.prepare(
+        "SELECT bucket_at, price,
+                    COALESCE(low_price, price), COALESCE(high_price, price),
+                    COALESCE(raw_low_price, low_price, price),
+                    COALESCE(raw_high_price, high_price, price)
+             FROM price_points
+             WHERE item_id = ?1 AND bucket_at >= ?2
+             ORDER BY bucket_at ASC",
+    ) {
+        Ok(statement) => statement,
+        Err(_) => return Vec::new(),
+    };
+    let rows = statement.query_map(params![item_id, since], |row| {
+        Ok(PriceSeriesPoint {
+            bucket_at: row.get(0)?,
+            price: row.get(1)?,
+            low: row.get(2)?,
+            high: row.get(3)?,
+            raw_low: row.get(4)?,
+            raw_high: row.get(5)?,
+        })
+    });
+    match rows {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    }
+}
 
 impl Store {
     // ── market cache ────────────────────────────────────────────────────────
 
     pub fn load_market_snapshots(&self) -> Vec<MarketSnapshot> {
-        let mut statement = match self.db.prepare(
-            "SELECT item_id, last_price, last_stock, allowed_price_min, allowed_price_max,
-                    allowed_at, item_type, seen_at FROM market_snapshot",
-        ) {
-            Ok(statement) => statement,
-            Err(_) => return Vec::new(),
-        };
-        let rows = statement.query_map([], |row| {
-            Ok(MarketSnapshot {
-                item_id: row.get(0)?,
-                last_price: row.get(1)?,
-                last_stock: row.get(2)?,
-                allowed_price_min: row.get(3)?,
-                allowed_price_max: row.get(4)?,
-                allowed_at: row.get(5)?,
-                item_type: row.get(6)?,
-                seen_at: row.get(7)?,
-            })
-        });
-        match rows {
-            Ok(rows) => rows.filter_map(Result::ok).collect(),
-            Err(_) => Vec::new(),
-        }
+        load_market_snapshots(&self.db)
     }
 
     pub fn save_market_snapshot(&self, snapshot: &MarketSnapshot) -> Result<(), String> {
@@ -107,38 +192,7 @@ impl Store {
     }
 
     pub fn load_price_history(&self, item_id: &str, limit: usize, since: i64) -> Vec<PricePoint> {
-        let mut statement = match self.db.prepare(
-            "SELECT item_id, bucket_at, price, low_price, high_price,
-                    raw_low_price, raw_high_price, fill_price, fill_qty, fill_approx
-             FROM price_points
-             WHERE item_id = ?1 AND (?2 = 0 OR bucket_at >= ?2)
-             ORDER BY bucket_at DESC LIMIT ?3",
-        ) {
-            Ok(statement) => statement,
-            Err(_) => return Vec::new(),
-        };
-        let rows = statement.query_map(params![item_id, since, limit as i64], |row| {
-            Ok(PricePoint {
-                item_id: row.get(0)?,
-                bucket_at: row.get(1)?,
-                price: row.get(2)?,
-                low_price: row.get(3)?,
-                high_price: row.get(4)?,
-                raw_low_price: row.get(5)?,
-                raw_high_price: row.get(6)?,
-                fill_price: row.get(7)?,
-                fill_qty: row.get(8)?,
-                fill_approx: row.get::<_, i64>(9)? != 0,
-            })
-        });
-        match rows {
-            Ok(rows) => {
-                let mut points: Vec<PricePoint> = rows.filter_map(Result::ok).collect();
-                points.reverse();
-                points
-            }
-            Err(_) => Vec::new(),
-        }
+        load_price_history(&self.db, item_id, limit, since)
     }
 
     /// Raw 1-minute closes (plus their held and raw low/high bands) for one
@@ -146,32 +200,7 @@ impl Store {
     /// the live chart window, so the 3d/7d periods can reach back into the
     /// retained week.
     pub fn price_series(&self, item_id: &str, since: i64) -> Vec<PriceSeriesPoint> {
-        let mut statement = match self.db.prepare(
-            "SELECT bucket_at, price,
-                    COALESCE(low_price, price), COALESCE(high_price, price),
-                    COALESCE(raw_low_price, low_price, price),
-                    COALESCE(raw_high_price, high_price, price)
-             FROM price_points
-             WHERE item_id = ?1 AND bucket_at >= ?2
-             ORDER BY bucket_at ASC",
-        ) {
-            Ok(statement) => statement,
-            Err(_) => return Vec::new(),
-        };
-        let rows = statement.query_map(params![item_id, since], |row| {
-            Ok(PriceSeriesPoint {
-                bucket_at: row.get(0)?,
-                price: row.get(1)?,
-                low: row.get(2)?,
-                high: row.get(3)?,
-                raw_low: row.get(4)?,
-                raw_high: row.get(5)?,
-            })
-        });
-        match rows {
-            Ok(rows) => rows.filter_map(Result::ok).collect(),
-            Err(_) => Vec::new(),
-        }
+        price_series(&self.db, item_id, since)
     }
 
     pub fn record_price_point(
@@ -262,15 +291,103 @@ impl Store {
             .map_err(|e| format!("could not commit price samples: {e}"))
     }
 
-    pub fn prune_price_history(&self) -> Result<u64, String> {
-        let cutoff = now_ms() - PRICE_RETENTION_DAYS * 86_400_000;
+    /// Oldest stored bucket, if the table has any row.
+    ///
+    /// The `bucket_at` index answers `MIN` with one seek, so the sweep can tell
+    /// when it has walked past the last expired row without scanning the table.
+    pub fn oldest_price_bucket(&self) -> Option<i64> {
         self.db
-            .execute(
-                "DELETE FROM price_points WHERE bucket_at < ?1",
-                params![cutoff],
-            )
-            .map(|n| n as u64)
-            .map_err(|e| format!("could not prune price history: {e}"))
+            .query_row("SELECT MIN(bucket_at) FROM price_points", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Deletes one contiguous slice of expired price points.
+    ///
+    /// The table is `WITHOUT ROWID` and bundled SQLite has no `DELETE ... LIMIT`,
+    /// so the sweep is addressed by the `bucket_at` range instead: it walks
+    /// backwards from `cutoff` in `chunk_ms` slices, one short statement each.
+    /// The cursor lives on the store, so a budgeted sweep resumes where the
+    /// previous one stopped instead of restarting from the cutoff.
+    ///
+    /// Returns `(rows_deleted, done)`.
+    pub fn prune_price_history_chunk(
+        &mut self,
+        cutoff: i64,
+        chunk_ms: i64,
+        oldest: i64,
+    ) -> Result<(u64, bool), String> {
+        if oldest >= cutoff {
+            self.price_prune_cursor = 0;
+            return Ok((0, true));
+        }
+        // `0` means "no sweep in progress", so start at the cutoff. A cursor
+        // above the cutoff (retention was tightened, clock moved back) is stale
+        // for the same reason. Any other value resumes where the previous
+        // budgeted sweep stopped: comparing it against `oldest` would restart
+        // the sweep instead, because deleting a slice moves `oldest` down to
+        // exactly the cursor.
+        let start = if self.price_prune_cursor <= 0 || self.price_prune_cursor > cutoff {
+            cutoff
+        } else {
+            self.price_prune_cursor
+        };
+        let lo = (start - chunk_ms.max(60_000)).max(oldest);
+        let deleted =
+            self.db
+                .execute(
+                    "DELETE FROM price_points WHERE bucket_at >= ?1 AND bucket_at < ?2",
+                    params![lo, start],
+                )
+                .map_err(|e| format!("could not prune price history: {e}"))? as u64;
+        let done = lo <= oldest;
+        self.price_prune_cursor = if done { 0 } else { lo };
+        Ok((deleted, done))
+    }
+
+    /// Drains the expired price backlog for at most `budget`, one slice at a
+    /// time. Used at boot and by the maintenance loop so a retention sweep
+    /// never becomes one long write transaction that stalls the frame path.
+    pub fn prune_price_history_budgeted(&mut self, budget: Duration) -> Result<u64, String> {
+        let cutoff = now_ms() - PRICE_RETENTION_DAYS * 86_400_000;
+        let Some(oldest) = self.oldest_price_bucket() else {
+            return Ok(0);
+        };
+        let started = Instant::now();
+        let mut total = 0u64;
+        loop {
+            let (deleted, done) =
+                self.prune_price_history_chunk(cutoff, PRICE_PRUNE_CHUNK_MS, oldest)?;
+            total += deleted;
+            if done || started.elapsed() >= budget {
+                break;
+            }
+        }
+        Ok(total)
+    }
+
+    /// Deletes every expired price point. Kept for callers that want the whole
+    /// backlog gone (tests, and any offline maintenance), not for the live loop.
+    pub fn prune_price_history(&mut self) -> Result<u64, String> {
+        self.prune_price_history_budgeted(Duration::MAX)
+    }
+
+    /// Reclaims free pages on a database created with `auto_vacuum=INCREMENTAL`.
+    ///
+    /// Returns the number of pages handed back to the filesystem. A no-op on a
+    /// pre-incremental database, which needs an offline `VACUUM` once.
+    pub fn reclaim_free_pages(&self, pages: i64) -> Result<u64, String> {
+        if crate::db::auto_vacuum_mode(&self.db) != 2 {
+            return Ok(0);
+        }
+        let before = crate::db::page_stats(&self.db).free;
+        self.db
+            .execute_batch(&format!("PRAGMA incremental_vacuum({})", pages.max(1)))
+            .map_err(|e| format!("could not reclaim free pages: {e}"))?;
+        let after = crate::db::page_stats(&self.db).free;
+        Ok(before.saturating_sub(after).max(0) as u64)
     }
 
     /// Non-blocking WAL checkpoint. `PASSIVE` never waits for readers and never

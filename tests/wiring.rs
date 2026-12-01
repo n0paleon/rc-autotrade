@@ -196,16 +196,19 @@ async fn feed_to_fill_round_trip() {
         api.clone(),
         logger.clone(),
     ));
-    let state = Arc::new(AppState::new(
-        cfg,
-        store,
-        engine,
-        api,
-        item_info,
-        latency.clone(),
-        system,
-        logger,
-    ));
+    let state = Arc::new(
+        AppState::new(
+            cfg,
+            store,
+            engine,
+            api,
+            item_info,
+            latency.clone(),
+            system,
+            logger,
+        )
+        .expect("app state"),
+    );
 
     let worker = Worker::start(state.clone());
 
@@ -354,9 +357,10 @@ async fn control_socket_pushes_live_telemetry() {
     cfg.mock = true;
     cfg.mock_interval_ms = 200;
     cfg.keep_alive_ms = 0;
-    let state = Arc::new(AppState::new(
-        cfg, store, engine, api, item_info, latency, system, logger,
-    ));
+    let state = Arc::new(
+        AppState::new(cfg, store, engine, api, item_info, latency, system, logger)
+            .expect("app state"),
+    );
 
     let app = rollercoin_worker::server::router(state.clone(), dir.join("dist"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -499,9 +503,10 @@ async fn mock_mode_trades_without_any_upstream() {
     cfg.mock = true;
     cfg.mock_interval_ms = 200;
     cfg.keep_alive_ms = 0;
-    let state = Arc::new(AppState::new(
-        cfg, store, engine, api, item_info, latency, system, logger,
-    ));
+    let state = Arc::new(
+        AppState::new(cfg, store, engine, api, item_info, latency, system, logger)
+            .expect("app state"),
+    );
 
     let worker = Worker::start(state.clone());
 
@@ -537,5 +542,139 @@ async fn mock_mode_trades_without_any_upstream() {
     assert_eq!(snapshot["worker"]["mock"], true);
 
     worker.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The control socket must receive a bounded snapshot: every target's price
+/// series is cut to `STATE_HISTORY_LIMIT` points before serialisation, so a
+/// deck reconnect cannot ask the worker to encode a week of history per target
+/// while it holds the store lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_control_snapshot_caps_each_price_series() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    const TOKEN: &str = "test-token-123456";
+    let dir = temp_dir();
+    let logger = Arc::new(Logger::new("error"));
+    let mut store = Store::open(dir.clone(), logger.clone()).expect("store");
+    store.ensure_worker_token(TOKEN).expect("token");
+
+    let now = now_ms();
+    store
+        .set_configs(vec![Target {
+            item_id: ITEM_ID.into(),
+            label: "Hashboard".into(),
+            item_type: "mutation_component".into(),
+            rarity_color: None,
+            target_price: 0.1,
+            desired_qty: 10,
+            high_stock_threshold: 20,
+            min_acceptable_qty: 1,
+            allow_partial_order: true,
+            active: true,
+            created_at: Some(now),
+            updated_at: Some(now),
+        }])
+        .expect("targets");
+
+    // A day and a bit of closes, more than the compact cap.
+    let kept = rollercoin_worker::constants::PRICE_HISTORY_LIMIT;
+    for step in 0..kept {
+        let at = now - (kept as i64 - step as i64) * 60_000;
+        store
+            .record_price_point(
+                ITEM_ID,
+                at,
+                0.09,
+                rollercoin_worker::model::PriceBand {
+                    low: 0.09,
+                    high: 0.09,
+                    raw_low: 0.09,
+                    raw_high: 0.09,
+                },
+                None,
+            )
+            .expect("price point");
+    }
+    store
+        .save_market_snapshot(&rollercoin_worker::model::MarketSnapshot {
+            item_id: ITEM_ID.into(),
+            last_price: Some(0.09),
+            last_stock: Some(10),
+            allowed_price_min: None,
+            allowed_price_max: None,
+            allowed_at: None,
+            item_type: Some("mutation_component".into()),
+            seen_at: now,
+        })
+        .expect("snapshot");
+
+    let mut engine = Engine::new(Arc::new(now_ms), logger.clone());
+    engine.hydrate_market(&store);
+
+    let latency = Arc::new(Mutex::new(LatencyTracker::new(120, Arc::new(now_ms))));
+    let api = Arc::new(ApiClient::with_default_timeout("http://127.0.0.1:1"));
+    let item_info = Arc::new(rollercoin_worker::item_info::ItemInfoService::new(
+        api.clone(),
+        logger.clone(),
+    ));
+    let system = Arc::new(Mutex::new(SystemMonitor::new(500, store.db_metrics())));
+    let cfg = config(
+        dir.clone(),
+        "ws://127.0.0.1:1/ws".into(),
+        "http://127.0.0.1:1".into(),
+    );
+    let state = Arc::new(
+        AppState::new(cfg, store, engine, api, item_info, latency, system, logger)
+            .expect("app state"),
+    );
+    let app = rollercoin_worker::server::router(state.clone(), dir.join("dist"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        axum::http::HeaderValue::from_static("rcw.v1, test-token-123456"),
+    );
+    let (mut socket, _) = connect_async(request).await.expect("control socket");
+
+    let mut history_len = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while history_len.is_none() {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Ok(Some(Ok(message))) = tokio::time::timeout(remaining, socket.next()).await else {
+            break;
+        };
+        let WsMessage::Text(text) = message else {
+            continue;
+        };
+        let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if frame.get("type").and_then(Value::as_str) != Some("snapshot") {
+            continue;
+        }
+        history_len = frame["data"]["configs"][0]["runtime"]["history"]
+            .as_array()
+            .map(Vec::len);
+    }
+
+    server.abort();
+    let history_len = history_len.expect("snapshot never reached the socket");
+    assert_eq!(
+        history_len,
+        rollercoin_worker::constants::STATE_HISTORY_LIMIT,
+        "the control snapshot must carry only the newest points per target"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

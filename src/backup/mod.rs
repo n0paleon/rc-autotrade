@@ -27,10 +27,13 @@ mod restore;
 #[cfg(test)]
 mod tests;
 
-pub use export::build_backup;
+pub use export::{build_backup, build_backup_from};
 pub use parse::parse_backup;
 pub use paths::{backup_filename, database_filename, timestamp};
-pub use restore::{create_database_snapshot, restore_backup, sanitize_snapshot_mode};
+pub use restore::{
+    create_database_snapshot, create_database_snapshot_from, restore_backup,
+    restore_backup_with_snapshot, sanitize_snapshot_mode,
+};
 
 pub const BACKUP_KIND: &str = "turu-rc-backup";
 /// v2 removed the trading mode from the settings block. The bump keeps a build

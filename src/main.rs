@@ -129,7 +129,7 @@ async fn run() -> Result<(), String> {
         latency,
         system,
         logger.clone(),
-    ));
+    )?);
     let app = rollercoin_worker::server::router(state.clone(), cwd.join("dist"));
 
     // Release pending purchases whose confirmation never arrived (120 s).

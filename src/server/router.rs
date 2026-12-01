@@ -7,6 +7,8 @@ use axum::Router;
 use axum::http::header;
 use axum::response::Response;
 use axum::routing::{get, patch, post};
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -82,6 +84,20 @@ pub fn router(state: Arc<AppState>, dist_dir: PathBuf) -> Router {
         .route("/api/session/refresh", post(refresh_session_endpoint))
         .route("/ws", get(ws_handler))
         .fallback_service(static_files)
+        // JSON is where compression pays off: a 7-day price series is ~1 MB and
+        // a non-compact state snapshot ~5 MB, both of which gzip to roughly a
+        // tenth. Binary downloads (the SQLite backup) are excluded because they
+        // are already a single bulk transfer the operator asked for, and
+        // gzipping a multi-hundred-MB file would only burn CPU.
+        .layer(
+            CompressionLayer::new().compress_when(
+                SizeAbove::new(1_024)
+                    .and(NotForContentType::GRPC)
+                    .and(NotForContentType::IMAGES)
+                    .and(NotForContentType::SSE)
+                    .and(NotForContentType::const_new("application/vnd.sqlite3")),
+            ),
+        )
         .layer(axum::middleware::from_fn(security_headers))
         .layer(CorsLayer::permissive())
         .layer(axum::extract::DefaultBodyLimit::max(Limits::BODY_BYTES))

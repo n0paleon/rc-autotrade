@@ -1,4 +1,4 @@
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::clock::now_ms;
@@ -19,6 +19,159 @@ use super::targets::{escape_like, product_key};
 /// fulfillment count is only a last-resort fallback for an odd in-memory row.
 fn attempted_qty(entry: &OrderEntry) -> i64 {
     entry.requested_qty.unwrap_or(entry.qty).max(0)
+}
+
+// ── read path ───────────────────────────────────────────────────────────────
+//
+// Free functions so the writer (boot hydration, tests) and the read-only
+// replica used by the HTTP endpoints share one statement.
+
+pub(crate) fn history_count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM orders", [], |row| row.get(0))
+        .unwrap_or(0)
+}
+
+/// One page of the permanent loot log, newest first.
+pub(crate) fn history_page(conn: &Connection, query: HistoryQuery) -> Result<HistoryPage, String> {
+    let term = query.q.trim().chars().take(64).collect::<String>();
+    let like = if term.is_empty() {
+        String::new()
+    } else {
+        format!("%{}%", escape_like(&term))
+    };
+    let status = if query.status == "filled" || query.status == "failed" {
+        query.status.clone()
+    } else {
+        String::new()
+    };
+    let profit = if query.profit == "positive" || query.profit == "negative" {
+        query.profit.clone()
+    } else {
+        String::new()
+    };
+    let page_size = query
+        .limit
+        .unwrap_or(LOOT_LOG_PAGE_SIZE)
+        .clamp(1, LOOT_LOG_MAX_PAGE_SIZE);
+
+    let cursor = query.before_at > 0 && !query.before_id.is_empty();
+    let skip = if cursor { 0 } else { query.offset.max(0) };
+
+    // `(?3 = 'positive' AND profit_rlt > 0) OR (?3 = 'negative' AND profit_rlt < 0)
+    //  OR ?3 = ''` — empty means no profit filter.
+    let profit_clause = "((?3 = '' OR (?3 = 'positive' AND profit_rlt > 0) OR (?3 = 'negative' AND profit_rlt < 0)))";
+    let (sql, bindings): (String, Vec<Box<dyn rusqlite::ToSql>>) = if cursor {
+        (
+            format!(
+                "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
+                        target_price, profit_rlt, status, at, latency_ms,
+                        note, message
+                 FROM orders
+                 WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
+                   AND (?2 = '' OR status = ?2)
+                   AND {profit_clause}
+                   AND (at < ?4 OR (at = ?4 AND id < ?5))
+                 ORDER BY at DESC, id DESC LIMIT ?6"
+            ),
+            vec![
+                Box::new(like),
+                Box::new(status),
+                Box::new(profit),
+                Box::new(query.before_at),
+                Box::new(query.before_id),
+                Box::new((page_size + 1) as i64),
+            ],
+        )
+    } else {
+        (
+            format!(
+                "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
+                        target_price, profit_rlt, status, at, latency_ms,
+                        note, message
+                 FROM orders
+                 WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
+                   AND (?2 = '' OR status = ?2)
+                   AND {profit_clause}
+                 ORDER BY at DESC, id DESC LIMIT ?4 OFFSET ?5"
+            ),
+            vec![
+                Box::new(like),
+                Box::new(status),
+                Box::new(profit),
+                Box::new((page_size + 1) as i64),
+                Box::new(skip),
+            ],
+        )
+    };
+
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(|e| format!("could not prepare history page: {e}"))?;
+    let rows: Vec<OrderEntry> = {
+        let refs: Vec<&dyn rusqlite::ToSql> = bindings.iter().map(|b| b.as_ref()).collect();
+        let mapped = statement
+            .query_map(refs.as_slice(), row_to_entry_lite)
+            .map_err(|e| format!("could not query history: {e}"))?;
+        mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("could not decode history: {e}"))?
+    };
+
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM orders
+             WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
+               AND (?2 = '' OR status = ?2)
+               AND (?3 = '' OR (?3 = 'positive' AND profit_rlt > 0)
+                    OR (?3 = 'negative' AND profit_rlt < 0))",
+            params![
+                if term.is_empty() {
+                    String::new()
+                } else {
+                    format!("%{}%", escape_like(&term))
+                },
+                if query.status == "filled" || query.status == "failed" {
+                    query.status
+                } else {
+                    String::new()
+                },
+                if query.profit == "positive" || query.profit == "negative" {
+                    query.profit
+                } else {
+                    String::new()
+                }
+            ],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+
+    let has_more = rows.len() > page_size;
+    Ok(HistoryPage {
+        entries: rows.into_iter().take(page_size).collect(),
+        total,
+        limit: page_size,
+        offset: skip,
+        has_more,
+    })
+}
+
+/// Reads the two heavy JSON columns for a single row.
+///
+/// Lists never select `timings`/`raw_events`: the SQLite profile timer keeps
+/// running until the statement resets, so decoding frames while iterating
+/// rows is reported as a slow SELECT even when the query itself is cheap.
+/// The deck asks for one entry at a time when its detail modal opens.
+pub(crate) fn order_detail(conn: &Connection, id: &str) -> Result<Option<OrderEntry>, String> {
+    conn.query_row(
+        "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
+                target_price, profit_rlt, status, at, latency_ms, timings, raw_events,
+                note, message
+         FROM orders WHERE id = ?1",
+        params![id],
+        row_to_entry,
+    )
+    .optional()
+    .map_err(|e| format!("could not read order {id}: {e}"))
 }
 
 impl Store {
@@ -153,155 +306,17 @@ impl Store {
     }
 
     pub fn history_count(&self) -> i64 {
-        self.db
-            .query_row("SELECT COUNT(*) FROM orders", [], |row| row.get(0))
-            .unwrap_or(0)
+        history_count(&self.db)
     }
 
     /// One page of the permanent loot log, newest first.
     pub fn history_page(&self, query: HistoryQuery) -> Result<HistoryPage, String> {
-        let term = query.q.trim().chars().take(64).collect::<String>();
-        let like = if term.is_empty() {
-            String::new()
-        } else {
-            format!("%{}%", escape_like(&term))
-        };
-        let status = if query.status == "filled" || query.status == "failed" {
-            query.status.clone()
-        } else {
-            String::new()
-        };
-        let profit = if query.profit == "positive" || query.profit == "negative" {
-            query.profit.clone()
-        } else {
-            String::new()
-        };
-        let page_size = query
-            .limit
-            .unwrap_or(LOOT_LOG_PAGE_SIZE)
-            .clamp(1, LOOT_LOG_MAX_PAGE_SIZE);
-
-        let cursor = query.before_at > 0 && !query.before_id.is_empty();
-        let skip = if cursor { 0 } else { query.offset.max(0) };
-
-        // `(?3 = 'positive' AND profit_rlt > 0) OR (?3 = 'negative' AND profit_rlt < 0)
-        //  OR ?3 = ''` — empty means no profit filter.
-        let profit_clause = "((?3 = '' OR (?3 = 'positive' AND profit_rlt > 0) OR (?3 = 'negative' AND profit_rlt < 0)))";
-        let (sql, bindings): (String, Vec<Box<dyn rusqlite::ToSql>>) = if cursor {
-            (
-                format!(
-                    "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
-                            target_price, profit_rlt, status, at, latency_ms,
-                            note, message
-                     FROM orders
-                     WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
-                       AND (?2 = '' OR status = ?2)
-                       AND {profit_clause}
-                       AND (at < ?4 OR (at = ?4 AND id < ?5))
-                     ORDER BY at DESC, id DESC LIMIT ?6"
-                ),
-                vec![
-                    Box::new(like),
-                    Box::new(status),
-                    Box::new(profit),
-                    Box::new(query.before_at),
-                    Box::new(query.before_id),
-                    Box::new((page_size + 1) as i64),
-                ],
-            )
-        } else {
-            (
-                format!(
-                    "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
-                            target_price, profit_rlt, status, at, latency_ms,
-                            note, message
-                     FROM orders
-                     WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
-                       AND (?2 = '' OR status = ?2)
-                       AND {profit_clause}
-                     ORDER BY at DESC, id DESC LIMIT ?4 OFFSET ?5"
-                ),
-                vec![
-                    Box::new(like),
-                    Box::new(status),
-                    Box::new(profit),
-                    Box::new((page_size + 1) as i64),
-                    Box::new(skip),
-                ],
-            )
-        };
-
-        let mut statement = self
-            .db
-            .prepare(&sql)
-            .map_err(|e| format!("could not prepare history page: {e}"))?;
-        let rows: Vec<OrderEntry> = {
-            let refs: Vec<&dyn rusqlite::ToSql> = bindings.iter().map(|b| b.as_ref()).collect();
-            let mapped = statement
-                .query_map(refs.as_slice(), row_to_entry_lite)
-                .map_err(|e| format!("could not query history: {e}"))?;
-            mapped
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("could not decode history: {e}"))?
-        };
-
-        let total: i64 = self
-            .db
-            .query_row(
-                "SELECT COUNT(*) FROM orders
-                 WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
-                   AND (?2 = '' OR status = ?2)
-                   AND (?3 = '' OR (?3 = 'positive' AND profit_rlt > 0)
-                        OR (?3 = 'negative' AND profit_rlt < 0))",
-                params![
-                    if term.is_empty() {
-                        String::new()
-                    } else {
-                        format!("%{}%", escape_like(&term))
-                    },
-                    if query.status == "filled" || query.status == "failed" {
-                        query.status
-                    } else {
-                        String::new()
-                    },
-                    if query.profit == "positive" || query.profit == "negative" {
-                        query.profit
-                    } else {
-                        String::new()
-                    }
-                ],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-
-        let has_more = rows.len() > page_size;
-        Ok(HistoryPage {
-            entries: rows.into_iter().take(page_size).collect(),
-            total,
-            limit: page_size,
-            offset: skip,
-            has_more,
-        })
+        history_page(&self.db, query)
     }
 
     /// Reads the two heavy JSON columns for a single row.
-    ///
-    /// Lists never select `timings`/`raw_events`: the SQLite profile timer keeps
-    /// running until the statement resets, so decoding frames while iterating
-    /// rows is reported as a slow SELECT even when the query itself is cheap.
-    /// The deck asks for one entry at a time when its detail modal opens.
     pub fn order_detail(&self, id: &str) -> Result<Option<OrderEntry>, String> {
-        self.db
-            .query_row(
-                "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
-                        target_price, profit_rlt, status, at, latency_ms, timings, raw_events,
-                        note, message
-                 FROM orders WHERE id = ?1",
-                params![id],
-                row_to_entry,
-            )
-            .optional()
-            .map_err(|e| format!("could not read order {id}: {e}"))
+        order_detail(&self.db, id)
     }
 
     // ── report ──────────────────────────────────────────────────────────────

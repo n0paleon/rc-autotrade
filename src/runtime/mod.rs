@@ -58,11 +58,11 @@ pub struct Worker {
     system_tasks: Vec<JoinHandle<()>>,
 }
 
-/// How often housekeeping runs (WAL checkpoint + orphan sweep). Price points
-/// are only pruned once an hour, but the sweep itself is cheap.
+/// How often housekeeping runs (WAL checkpoint, retention sweep, page reclaim
+/// and the orphan sweep). The retention sweep is chunked and time-boxed, so a
+/// large backlog is drained across consecutive ticks instead of in one long
+/// write transaction that would stall the frame path.
 const MAINTENANCE_INTERVAL_MS: u64 = 5 * 60_000;
-/// Same retention the boot-time prune uses; the API only serves 7 days.
-const PRICE_PRUNE_INTERVAL_MS: i64 = 3_600_000;
 /// A deleted target keeps its in-memory history for a week so deleting and
 /// re-adding it still shows the same chart. After that the runtime is released.
 const ORPHAN_RUNTIME_IDLE_MS: i64 = 7 * 86_400_000;
@@ -214,15 +214,21 @@ impl Worker {
         });
 
         // Housekeeping: keep the price table inside its documented retention,
-        // checkpoint the WAL so it cannot grow without bound, and release the
-        // runtime of targets that have been deleted for a while. All three are
-        // invisible to the deck: the served windows and payloads do not change.
+        // checkpoint the WAL so it cannot grow without bound, reclaim free
+        // pages, and release the runtime of targets that have been deleted for
+        // a while. All four are invisible to the deck: the served windows and
+        // payloads do not change.
+        //
+        // The retention sweep is chunked and time-boxed on purpose. A single
+        // `DELETE` over every expired row can take seconds on a large table and
+        // used to hold the store mutex the market frame path needs; the sweep
+        // now deletes one contiguous time slice at a time and stops when its
+        // budget is spent, resuming on the next tick.
         let maintenance_state = state.clone();
         let maintenance = tokio::spawn(async move {
             let mut interval =
                 tokio::time::interval(Duration::from_millis(MAINTENANCE_INTERVAL_MS));
             interval.tick().await; // the first tick is immediate
-            let mut pruned_at = now_ms();
             loop {
                 interval.tick().await;
                 let now = now_ms();
@@ -245,19 +251,34 @@ impl Worker {
                         .debug("store", "WAL checkpoint finished");
                 }
 
-                if now - pruned_at >= PRICE_PRUNE_INTERVAL_MS {
-                    pruned_at = now;
-                    let pruned = crate::blocking::run(|| {
-                        let store = lock(&maintenance_state.store);
-                        store.prune_price_history()
-                    });
-                    match pruned {
-                        Ok(removed) if removed > 0 => maintenance_state
-                            .logger
-                            .info("store", format!("pruned {removed} expired price point(s)")),
-                        Ok(_) => {}
-                        Err(error) => maintenance_state.logger.warn("store", error),
-                    }
+                let pruned = crate::blocking::run(|| {
+                    let mut store = lock(&maintenance_state.store);
+                    store.prune_price_history_budgeted(Duration::from_millis(
+                        crate::constants::PRICE_PRUNE_TICK_BUDGET_MS,
+                    ))
+                });
+                match pruned {
+                    Ok(removed) if removed > 0 => maintenance_state
+                        .logger
+                        .info("store", format!("pruned {removed} expired price point(s)")),
+                    Ok(_) => {}
+                    Err(error) => maintenance_state.logger.warn("store", error),
+                }
+
+                // Fresh databases are created with `auto_vacuum=INCREMENTAL`;
+                // hand back whatever the sweep just freed. Bounded to a fixed
+                // page count so the reclaim is never a long write transaction.
+                let reclaimed = crate::blocking::run(|| {
+                    let store = lock(&maintenance_state.store);
+                    store.reclaim_free_pages(crate::constants::VACUUM_RECLAIM_PAGES)
+                });
+                match reclaimed {
+                    Ok(0) => {}
+                    Ok(pages) => maintenance_state.logger.debug(
+                        "store",
+                        format!("reclaimed {pages} free page(s) via incremental vacuum"),
+                    ),
+                    Err(error) => maintenance_state.logger.warn("store", error),
                 }
 
                 let released = crate::blocking::run(|| {

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::auth::Auth;
 use super::error::error_body;
+use crate::constants::STATE_HISTORY_LIMIT;
 use crate::lock::lock;
 use crate::validation;
 
@@ -69,7 +70,11 @@ pub(super) async fn item_info(
                     &value.item_type,
                     value.rarity_color.as_deref(),
                 );
-                let view = state.configs_view(&store, &lock(&state.engine));
+                let view = state.configs_view_limited(
+                    &store,
+                    &lock(&state.engine),
+                    Some(STATE_HISTORY_LIMIT),
+                );
                 drop(store);
                 state.broadcast("configs", Value::Array(view));
             }

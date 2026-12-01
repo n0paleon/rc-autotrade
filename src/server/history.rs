@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::auth::Auth;
 use super::error::error_body;
-use crate::constants::{LOOT_LOG_MAX_PAGE_SIZE, LOOT_LOG_PAGE_SIZE};
+use crate::constants::{LOOT_LOG_MAX_PAGE_SIZE, LOOT_LOG_PAGE_SIZE, STATE_HISTORY_LIMIT};
 use crate::lock::lock;
 use crate::store::HistoryQuery;
 
@@ -45,11 +45,13 @@ pub(super) async fn history(
         before_id: params.get("beforeId").cloned().unwrap_or_default(),
     };
 
-    // Even an unfiltered page runs a COUNT(*) over the whole log.
-    let page = crate::blocking::run(|| {
-        let store = lock(&state.store);
-        store.history_page(query)
-    });
+    // Even an unfiltered page runs a COUNT(*) over the whole log. The page is
+    // read from the replica, so the scan never waits on — or blocks — the
+    // writer that records a fill.
+    let page = {
+        let read_db = state.read_db.clone();
+        crate::blocking::run(move || read_db.history_page(query))
+    };
     match page {
         Ok(page) => Json(json!({
             "ok": true,
@@ -73,10 +75,10 @@ pub(super) async fn history_detail(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
-    let entry = crate::blocking::run(|| {
-        let store = lock(&state.store);
-        store.order_detail(&id)
-    });
+    let entry = {
+        let read_db = state.read_db.clone();
+        crate::blocking::run(move || read_db.order_detail(&id))
+    };
     match entry {
         Ok(Some(entry)) => Json(json!({ "ok": true, "entry": entry })).into_response(),
         Ok(None) => error_body(StatusCode::NOT_FOUND, "Unknown order id."),
@@ -97,12 +99,12 @@ pub(super) async fn delete_history(_auth: Auth, State(state): State<Arc<AppState
         let report = store.report_view();
         let mut engine = lock(&state.engine);
         engine.reset_counters();
-        let configs = state.configs_view(&store, &engine);
+        let configs = state.configs_view_limited(&store, &engine, Some(STATE_HISTORY_LIMIT));
         drop(engine);
         let mut tracker = lock(&state.latency);
         tracker.reset();
         let latency = tracker.snapshot();
-        let benchmark = state.benchmark_snapshot(&store);
+        let benchmark = state.benchmark_snapshot();
         (stats, report, configs, latency, benchmark)
     };
 

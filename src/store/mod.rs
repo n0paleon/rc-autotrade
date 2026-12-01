@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use rusqlite::{Connection, params};
 
@@ -43,6 +44,13 @@ pub use state::{
 };
 pub use tokens::{create_worker_token, hash_token, preview_token};
 
+// Read-only SQL shared by the writer connection and the read-only replica that
+// the HTTP endpoints use. The functions take the connection explicitly so the
+// same statement serves boot hydration (writer) and a chart request (replica).
+pub(crate) use benchmark::{benchmark_samples, benchmark_samples_between};
+pub(crate) use market::price_series;
+pub(crate) use orders::{history_count, history_page, order_detail};
+
 pub struct Store {
     pub state: State,
     pub db: Connection,
@@ -52,6 +60,10 @@ pub struct Store {
     _data_lock: std::fs::File,
     logger: Arc<Logger>,
     metrics: Arc<crate::db_metrics::DbMetrics>,
+    /// Resume point of the chunked price retention sweep. `0` means "start at
+    /// the cutoff"; the value is a `bucket_at` upper bound, so a sweep that hit
+    /// its time budget continues from the same place on the next tick.
+    price_prune_cursor: i64,
     /// Marketplace commands counted per 5-minute bucket (listing/price
     /// updates and fulfillment results). The window covers
     /// [`EVENT_RETENTION_DAYS`], so the chart can serve a week without a query
@@ -107,6 +119,7 @@ impl Store {
             catalog: HashMap::new(),
             config_index: HashMap::new(),
             last_write_error_at: AtomicI64::new(0),
+            price_prune_cursor: 0,
         };
         store.ensure_rows()?;
         store.hydrate()?;
@@ -125,7 +138,13 @@ impl Store {
         // Reclaim anything older than the documented retention window. The API
         // only ever serves the last `PRICE_HISTORY_DAYS`, so this is not visible
         // in any chart; it just stops the table from growing across restarts.
-        match store.prune_price_history() {
+        //
+        // The sweep is time-boxed: a large backlog (retention was shortened, or
+        // the worker was down) is drained by the maintenance loop instead of
+        // delaying boot. Expired rows are not served in the meantime.
+        match store.prune_price_history_budgeted(Duration::from_millis(
+            crate::constants::PRICE_PRUNE_BOOT_BUDGET_MS,
+        )) {
             Ok(removed) if removed > 0 => logger.info(
                 "store",
                 format!("pruned {removed} price point(s) older than {PRICE_RETENTION_DAYS}d"),

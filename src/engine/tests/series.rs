@@ -209,3 +209,31 @@ fn a_sustained_move_wins_the_minute_close() {
     let point = stored_point(&h, item, bucket);
     assert_eq!((point.low, point.high), (Some(0.08), Some(0.10)));
 }
+
+#[test]
+fn the_limited_snapshot_serialises_only_the_newest_points() {
+    let mut h = harness();
+    let item_id = "6319f7baa8ce530569ed16b9";
+    {
+        let runtime = h.engine.runtime_for(item_id, 10);
+        runtime.history = (0..100)
+            .map(|index| crate::trend::Point {
+                t: index,
+                p: index as f64,
+            })
+            .collect();
+    }
+
+    let full = h.engine.runtime_snapshot(&h.store);
+    assert_eq!(
+        full[item_id]["history"].as_array().expect("history").len(),
+        100,
+        "the full view keeps every point"
+    );
+
+    let limited = h.engine.runtime_snapshot_limited(&h.store, Some(3));
+    let history = limited[item_id]["history"].as_array().expect("history");
+    assert_eq!(history.len(), 3, "the limited view is cut before encoding");
+    assert_eq!(history[0]["t"], 97, "the tail keeps the newest points");
+    assert_eq!(history[2]["t"], 99);
+}

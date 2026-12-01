@@ -16,7 +16,8 @@ use super::AppState;
 use super::auth::protocol_auth;
 use super::error::error_body;
 use super::views::{
-    benchmark_snapshot, current_snapshot, gateway_snapshot, latency_snapshot, system_snapshot,
+    benchmark_snapshot, current_compact_snapshot, gateway_snapshot, latency_snapshot,
+    system_snapshot,
 };
 use crate::clock::now_ms;
 use crate::constants::{APP_NAME, APP_VERSION, TELEMETRY_INTERVAL_SECS};
@@ -87,7 +88,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, authorized: bool
     let mut watched_items: HashSet<String> = HashSet::new();
 
     let hello = {
-        let mut snapshot = current_snapshot(&state);
+        let mut snapshot = current_compact_snapshot(&state);
         snapshot["ok"] = Value::Bool(false);
         let hello = json!({
             "type": "hello",
@@ -155,7 +156,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, authorized: bool
                                 }
                             }
                             "refresh" => {
-                                let snapshot = current_snapshot(&state);
+                                let snapshot = current_compact_snapshot(&state);
                                 let frame = json!({ "type": "snapshot", "data": snapshot, "at": now_ms() });
                                 if sender.send(Message::Text(frame.to_string().into())).await.is_err() {
                                     break;

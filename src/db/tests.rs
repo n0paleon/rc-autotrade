@@ -359,3 +359,57 @@ fn migrates_a_v7_database_and_backfills_mode() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn a_fresh_database_opts_into_incremental_vacuum() {
+    let dir = temp_dir("vacuum");
+    let logger = Logger::new("error");
+    let conn = open(&dir, &logger, None).expect("open");
+    assert_eq!(
+        super::auto_vacuum_mode(&conn),
+        2,
+        "new databases must reclaim trimmed pages incrementally"
+    );
+    drop(conn);
+
+    // Reopening keeps the header flag and never tries to rewrite it.
+    let conn = open(&dir, &logger, None).expect("reopen");
+    assert_eq!(super::auto_vacuum_mode(&conn), 2);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_reader_sees_the_writer_and_refuses_mutations() {
+    let dir = temp_dir("reader");
+    let logger = Logger::new("error");
+    let conn = open(&dir, &logger, None).expect("open");
+    conn.execute(
+        "INSERT INTO price_points (item_id, bucket_at, price) VALUES ('a', 1000, 0.5)",
+        [],
+    )
+    .expect("seed");
+
+    let reader = super::open_reader(&dir, None).expect("reader");
+    let count: i64 = reader
+        .query_row("SELECT COUNT(*) FROM price_points", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    let rejected = reader.execute("DELETE FROM price_points", []);
+    assert!(rejected.is_err(), "the replica must reject writes");
+
+    drop(reader);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_reclaim_counter_reports_pages_handed_back() {
+    let dir = temp_dir("reclaim");
+    let logger = Logger::new("error");
+    let conn = open(&dir, &logger, None).expect("open");
+    // A fresh incremental database has nothing to reclaim.
+    assert_eq!(super::page_stats(&conn).reclaimable_ratio(), 0.0);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

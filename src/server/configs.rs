@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -12,13 +12,33 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::auth::Auth;
 use super::error::{error_body, fields_error};
+use crate::constants::STATE_HISTORY_LIMIT;
 use crate::lock::lock;
 use crate::validation;
 
-pub(super) async fn get_configs(_auth: Auth, State(state): State<Arc<AppState>>) -> Response {
+/// `GET /api/configs`
+///
+/// The price series is cut to its newest [`STATE_HISTORY_LIMIT`] points, which
+/// is everything the cards render. `?full=1` returns the complete series for API
+/// consumers, at the cost of serialising up to `CONFIGS_MAX × 1440` points while
+/// the store lock is held.
+pub(super) async fn get_configs(
+    _auth: Auth,
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let full = params
+        .get("full")
+        .is_some_and(|value| !matches!(value.as_str(), "0" | "false" | "no"));
+    let limit = if full {
+        None
+    } else {
+        Some(STATE_HISTORY_LIMIT)
+    };
     let store = lock(&state.store);
     let engine = lock(&state.engine);
-    Json(json!({ "ok": true, "configs": state.configs_view(&store, &engine) })).into_response()
+    Json(json!({ "ok": true, "configs": state.configs_view_limited(&store, &engine, limit) }))
+        .into_response()
 }
 
 pub(super) async fn put_configs(
@@ -53,7 +73,7 @@ pub(super) async fn put_configs(
     for target in &values {
         engine.refresh_trend(&store, &target.item_id);
     }
-    let view = state.configs_view(&store, &engine);
+    let view = state.configs_view_limited(&store, &engine, Some(STATE_HISTORY_LIMIT));
     drop(engine);
     drop(store);
 
@@ -119,7 +139,7 @@ pub(super) async fn post_config(
     let view = {
         let store = lock(&state.store);
         let engine = lock(&state.engine);
-        state.configs_view(&store, &engine)
+        state.configs_view_limited(&store, &engine, Some(STATE_HISTORY_LIMIT))
     };
     state.broadcast("configs", Value::Array(view.clone()));
     (
@@ -178,7 +198,7 @@ fn spawn_enrichment(state: Arc<AppState>, targets: Vec<(String, String)>) {
                 let view = {
                     let store = lock(&state.store);
                     let engine = lock(&state.engine);
-                    state.configs_view(&store, &engine)
+                    state.configs_view_limited(&store, &engine, Some(STATE_HISTORY_LIMIT))
                 };
                 state.broadcast("configs", Value::Array(view));
             }
@@ -227,7 +247,7 @@ pub(super) async fn patch_config(
         .info("config", format!("target updated: {}", saved.item_id));
     let mut engine = lock(&state.engine);
     engine.refresh_trend(&store, &saved.item_id);
-    let view = state.configs_view(&store, &engine);
+    let view = state.configs_view_limited(&store, &engine, Some(STATE_HISTORY_LIMIT));
     drop(engine);
     drop(store);
 
@@ -263,7 +283,7 @@ pub(super) async fn delete_config(
     );
     let view = {
         let engine = lock(&state.engine);
-        state.configs_view(&store, &engine)
+        state.configs_view_limited(&store, &engine, Some(STATE_HISTORY_LIMIT))
     };
     drop(store);
 

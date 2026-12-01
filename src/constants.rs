@@ -42,6 +42,34 @@ pub const PRICE_HISTORY_LIMIT: usize = 1440;
 /// Raw 1-minute price points are kept this long before the prune job drops them.
 pub const PRICE_RETENTION_DAYS: i64 = 14;
 
+/// One retention sweep deletes at most this much stored time per statement.
+///
+/// The table is `WITHOUT ROWID` and SQLite has no `DELETE ... LIMIT`, so a
+/// sweep is split into contiguous `bucket_at` slices instead. Each slice is its
+/// own short write transaction, which lets the market frame path interleave
+/// between them: a full sweep at the 100-target ceiling is a few hundred
+/// milliseconds of work, but never one single blocking delete.
+pub const PRICE_PRUNE_CHUNK_MS: i64 = 6 * 3_600_000;
+
+/// How long one maintenance tick may spend draining the expired backlog
+/// before yielding the store back to the frame path.
+pub const PRICE_PRUNE_TICK_BUDGET_MS: u64 = 250;
+
+/// Boot waits this long for the expired backlog, then hands the rest to the
+/// maintenance loop. Rows past retention are never served, so finishing late
+/// costs nothing but disk.
+pub const PRICE_PRUNE_BOOT_BUDGET_MS: u64 = 500;
+
+/// Incremental-vacuum pages reclaimed per maintenance tick once enough free
+/// pages have accumulated. Bounded so a reclaim never becomes a long write
+/// transaction.
+pub const VACUUM_RECLAIM_PAGES: i64 = 512;
+
+/// Free-page ratio above which the boot log points at a one-off `VACUUM`.
+/// Existing databases keep `auto_vacuum=0`, so they can only be converted
+/// while the worker is stopped.
+pub const VACUUM_HINT_RATIO: f64 = 0.10;
+
 /// Widest window `/api/price-history` will serve. The chart's 7-day period
 /// needs a week of 1-minute closes; retention keeps a second week for slack.
 pub const PRICE_HISTORY_DAYS: i64 = 7;

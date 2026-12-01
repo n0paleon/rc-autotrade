@@ -32,11 +32,20 @@ pub(super) async fn get_backup(
                 .get("credentials")
                 .map(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
                 .unwrap_or(false);
-            // Building the export walks every row and encodes a large JSON
-            // document; keep it off the reactor thread.
-            let built = crate::blocking::run(|| {
+            // The in-memory state is cloned under the lock (cheap: targets,
+            // the report and the newest 200 loot rows); the expensive part —
+            // walking every order and encoding the document — runs on the
+            // read-only replica with no store guard held.
+            let in_memory = {
                 let store = lock(&state.store);
-                crate::backup::build_backup(&store, include_credentials, now)
+                store.state.clone()
+            };
+            let read_db = state.read_db.clone();
+            let built = crate::blocking::run(move || {
+                read_db
+                    .with(|conn| {
+                        crate::backup::build_backup_from(conn, &in_memory, include_credentials, now)
+                    })
                     .map(|payload| serde_json::to_vec(&payload).unwrap_or_default())
             });
             let body = match built {
@@ -56,9 +65,15 @@ pub(super) async fn get_backup(
             // The download is a migration file, so its settings row is forced
             // back to shadow before the bytes leave the worker: a manual
             // restore must not inherit the source worker's armed mode.
-            let snapshot = crate::blocking::run(|| {
-                let store = lock(&state.store);
-                let path = crate::backup::create_database_snapshot(&store, "export", now)?;
+            // `VACUUM INTO` only reads the source, so the copy runs on the
+            // read-only replica: a multi-second snapshot of a large database
+            // no longer blocks the writer that settles fills.
+            let data_dir = state.data_dir();
+            let read_db = state.read_db.clone();
+            let snapshot = crate::blocking::run(move || {
+                let path = read_db.with(|conn| {
+                    crate::backup::create_database_snapshot_from(conn, &data_dir, "export", now)
+                })?;
                 if let Err(message) = crate::backup::sanitize_snapshot_mode(&path) {
                     let _ = std::fs::remove_file(&path);
                     return Err(message);
@@ -149,13 +164,37 @@ pub(super) async fn post_backup(
         .map(|flag| !matches!(flag.to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
 
-    // A restore rewrites every table (and writes a safety snapshot first), so
-    // it runs on a blocking-friendly path instead of parking a tokio worker.
+    // The pre-import safety copy is written from the read-only replica *before*
+    // the writer is taken: `VACUUM INTO` on a large database takes seconds and
+    // the frame path must keep running until the restore itself starts.
+    let safety = {
+        let data_dir = state.data_dir();
+        let read_db = state.read_db.clone();
+        crate::blocking::run(move || {
+            read_db.with(|conn| {
+                crate::backup::create_database_snapshot_from(conn, &data_dir, "pre-import", now)
+            })
+        })
+    };
+    let safety = match safety {
+        Ok(path) => Some(path),
+        Err(message) => {
+            return error_body(StatusCode::INTERNAL_SERVER_ERROR, &message);
+        }
+    };
+    // A restore rewrites every table, so it runs on a blocking-friendly path
+    // instead of parking a tokio worker.
     let restored = crate::blocking::run(|| {
         let mut store = lock(&state.store);
         let previous_token = store.state.session.access_token.clone();
-        crate::backup::restore_backup(&mut store, &value, restore_credentials, true, now)
-            .map(|result| (previous_token, result))
+        crate::backup::restore_backup_with_snapshot(
+            &mut store,
+            &value,
+            restore_credentials,
+            safety,
+            now,
+        )
+        .map(|result| (previous_token, result))
     });
     let (previous_token, restored) = match restored {
         Ok(restored) => restored,
@@ -202,7 +241,9 @@ pub(super) async fn post_backup(
     let snapshot = crate::blocking::run(|| {
         let store = lock(&state.store);
         let engine = lock(&state.engine);
-        state.snapshot(&store, &engine)
+        // Bounded: control sockets re-render from the newest points and the
+        // chart pulls its older tail from `/api/price-history`.
+        state.compact_snapshot(&store, &engine)
     });
     state.broadcast("snapshot", snapshot);
 

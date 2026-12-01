@@ -51,6 +51,12 @@ pub use router::router;
 pub struct AppState {
     pub store: Mutex<Store>,
     pub engine: Mutex<Engine>,
+    /// Read-only replica of the database.
+    ///
+    /// The chart, loot-log and benchmark endpoints read through this connection
+    /// instead of `store`, so decoding history never waits on — or blocks — the
+    /// writer that the market frame path needs for every frame.
+    pub read_db: Arc<crate::db::ReadDb>,
     pub api: Arc<ApiClient>,
     pub item_info: Arc<ItemInfoService>,
     pub latency: Arc<Mutex<LatencyTracker>>,
@@ -97,6 +103,12 @@ struct Envelope<'a, T: ?Sized> {
 impl AppState {
     /// Lock order is always `store` → `engine` (both are std mutexes, so this
     /// ordering is what keeps the two guards from deadlocking).
+    ///
+    /// The read replica is opened here rather than in the caller so every
+    /// runtime — the binary and both test harnesses — gets the same connection
+    /// topology. It is fallible because a replica that cannot open would leave
+    /// the deck without charts; failing at boot is better than serving empty
+    /// history.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: Config,
@@ -107,12 +119,17 @@ impl AppState {
         latency: Arc<Mutex<LatencyTracker>>,
         system: Arc<Mutex<SystemMonitor>>,
         logger: Arc<Logger>,
-    ) -> Self {
+    ) -> Result<Self, String> {
+        let read_db = Arc::new(crate::db::ReadDb::open(
+            &store.data_dir,
+            Some(store.db_metrics()),
+        )?);
         let (hub, _) = broadcast::channel(1_024);
         let (auth_epoch, _) = tokio::sync::watch::channel(0u64);
         let state = Self {
             store: Mutex::new(store),
             engine: Mutex::new(engine),
+            read_db,
             api,
             item_info,
             latency,
@@ -146,7 +163,12 @@ impl AppState {
             };
             let _ = sink_hub.send(Bytes::from(frame));
         }));
-        state
+        Ok(state)
+    }
+
+    /// Data directory of the open store, cheap to clone.
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        lock(&self.store).data_dir.clone()
     }
 
     /// True while at least one control socket is connected.
