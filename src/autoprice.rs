@@ -105,6 +105,11 @@ impl LevelTracker {
     /// Starts a tracker at a known level. Returns `None` for an unusable level,
     /// which keeps "no level yet, use the stored ceiling" representable.
     pub fn bootstrap(level: f64) -> Option<Self> {
+        Self::with_timings(level, AUTO_PRICE_TAU_MS, AUTO_PRICE_REGIME_MS)
+    }
+
+    /// Same tracker with explicit timings, for offline parameter sweeps.
+    pub fn with_timings(level: f64, tau_ms: i64, regime_ms: i64) -> Option<Self> {
         if !level.is_finite() || level <= 0.0 {
             return None;
         }
@@ -112,8 +117,8 @@ impl LevelTracker {
             level,
             last_at: None,
             pending: None,
-            tau_ms: AUTO_PRICE_TAU_MS,
-            regime_ms: AUTO_PRICE_REGIME_MS,
+            tau_ms: tau_ms.max(1),
+            regime_ms: regime_ms.max(0),
         })
     }
 

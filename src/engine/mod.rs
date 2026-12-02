@@ -20,7 +20,7 @@ mod auto;
 mod failure;
 mod fill;
 mod market;
-mod minute;
+pub(crate) mod minute;
 mod order;
 mod persistence;
 mod reconcile;

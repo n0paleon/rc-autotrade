@@ -17,15 +17,15 @@ use super::reconcile::price_key;
 /// within a few seconds never enters the weights at all. The guard only shapes
 /// the chart and the sampler; order decisions still read the raw best ask.
 #[derive(Debug, Clone)]
-pub(super) struct MinuteAgg {
-    pub(super) bucket: i64,
+pub(crate) struct MinuteAgg {
+    pub(crate) bucket: i64,
     /// Width of this aggregator's window. The chart uses one minute; the auto
     /// price tracker uses a much shorter bucket and passes its own width in.
     bucket_ms: i64,
     /// How long a candidate price must hold before the bucket accepts it.
     dwell_ms: i64,
     /// Price that currently rules the minute.
-    pub(super) settled: f64,
+    pub(crate) settled: f64,
     /// Instant up to which `settled` has been accrued into `weights`.
     accrued_to: i64,
     /// A different price waiting for the dwell guard to accept it.
@@ -34,25 +34,25 @@ pub(super) struct MinuteAgg {
     weights: BTreeMap<i64, i64>,
     /// Lowest and highest price that actually held this minute. Transient
     /// prints rejected by the dwell guard are excluded on purpose.
-    pub(super) low: f64,
-    pub(super) high: f64,
+    pub(crate) low: f64,
+    pub(crate) high: f64,
     /// Lowest and highest print seen this minute, before the dwell guard. This
     /// is the raw band: it does include one-frame bait, so the chart can show
     /// it only when the viewer asks for it.
-    pub(super) raw_low: f64,
-    pub(super) raw_high: f64,
+    pub(crate) raw_low: f64,
+    pub(crate) raw_high: f64,
 }
 
 impl MinuteAgg {
     /// The chart's ordinary one-minute aggregator.
-    pub(super) fn start(bucket: i64, price: f64, at: i64) -> Self {
+    pub(crate) fn start(bucket: i64, price: f64, at: i64) -> Self {
         Self::start_with(bucket, price, at, PRICE_BUCKET_MS, PRICE_SETTLE_DWELL_MS)
     }
 
     /// The same duration-weighted median over a caller-chosen window and dwell
     /// guard. Used by the auto price tracker, whose window is seconds rather
     /// than a minute while its dwell guard is longer than the chart's.
-    pub(super) fn start_with(
+    pub(crate) fn start_with(
         bucket: i64,
         price: f64,
         at: i64,
@@ -75,7 +75,7 @@ impl MinuteAgg {
     }
 
     /// Records the price seen at `at` and returns the running minute close.
-    pub(super) fn observe(&mut self, at: i64, price: f64) -> f64 {
+    pub(crate) fn observe(&mut self, at: i64, price: f64) -> f64 {
         let at = at.clamp(self.bucket, self.bucket + self.bucket_ms);
         self.accrue(at);
         // The raw band sees every print, including a candidate that may never
@@ -136,7 +136,7 @@ impl MinuteAgg {
     /// a sparse item (frames further apart than the dwell) could never move the
     /// auto level at all, and a target whose frames arrive once per bucket would
     /// trade on its boot level forever.
-    pub(super) fn close(&mut self) -> f64 {
+    pub(crate) fn close(&mut self) -> f64 {
         let end = self.bucket + self.bucket_ms;
         if let Some((candidate, since)) = self.candidate {
             let since = since.clamp(self.bucket, end);
@@ -155,7 +155,7 @@ impl MinuteAgg {
 
     /// Running close without accepting a new price, for the quiet-minute
     /// sampler: it carries the settled level instead of inventing a tick.
-    pub(super) fn value(&mut self, at: i64) -> f64 {
+    pub(crate) fn value(&mut self, at: i64) -> f64 {
         self.accrue(at);
         self.median()
     }
