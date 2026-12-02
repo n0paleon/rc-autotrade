@@ -41,6 +41,9 @@ fn target(item_id: &str) -> Target {
         min_acceptable_qty: 1,
         allow_partial_order: true,
         active: true,
+        auto_price: false,
+        auto_price_discount_pct: 40.0,
+        auto_price_cap: None,
         created_at: None,
         updated_at: None,
     }
@@ -59,7 +62,11 @@ fn formats_backup_filenames() {
 #[test]
 fn round_trips_a_backup_into_a_fresh_store() {
     let (mut source, source_dir) = store("roundtrip-src");
-    source.upsert_config(target("6319f7baa8ce530569ed16b9"), None);
+    let mut on_target = target("6319f7baa8ce530569ed16b9");
+    on_target.auto_price = true;
+    on_target.auto_price_discount_pct = 33.5;
+    on_target.auto_price_cap = Some(0.08);
+    source.upsert_config(on_target, None);
     source.flush().unwrap();
     let mut entry = crate::store::make_entry(
         "order-1",
@@ -128,6 +135,11 @@ fn round_trips_a_backup_into_a_fresh_store() {
         destination.state.configs[0].rarity_color.as_deref(),
         Some("8a2be2")
     );
+    // Auto price is part of the portable target, not a worker-local runtime
+    // detail: a restore must bring the discount and the cap with it.
+    assert!(destination.state.configs[0].auto_price);
+    assert_eq!(destination.state.configs[0].auto_price_discount_pct, 33.5);
+    assert_eq!(destination.state.configs[0].auto_price_cap, Some(0.08));
     assert!(destination.has_order("order-1"));
     assert_eq!(
         destination.state.session.access_token,

@@ -74,6 +74,16 @@ async fn run() -> Result<(), String> {
     let generated = store.ensure_worker_token(&config.worker_token)?;
 
     let mut engine = Engine::new(rollercoin_worker::engine::wall_clock(), logger.clone());
+    engine.set_tick_capture(config.tick_capture);
+    if config.tick_capture {
+        logger.info(
+            "engine",
+            format!(
+                "raw tick capture enabled: per-frame best asks keep {} days for replay",
+                rollercoin_worker::constants::TICK_RETENTION_DAYS
+            ),
+        );
+    }
     let restored = engine.hydrate_market(&store)?;
     if restored == 0 {
         logger.debug("engine", "no cached market snapshots to restore");

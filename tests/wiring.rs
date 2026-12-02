@@ -51,6 +51,7 @@ fn config(data_dir: std::path::PathBuf, ws_url: String, api_base: String) -> Con
         system_sample_ms: 2_000,
         mock: false,
         mock_interval_ms: 1_400,
+        tick_capture: false,
         log_level: "error".into(),
         cwd: std::env::temp_dir(),
     }
@@ -167,6 +168,9 @@ async fn feed_to_fill_round_trip() {
             min_acceptable_qty: 1,
             allow_partial_order: true,
             active: true,
+            auto_price: false,
+            auto_price_discount_pct: 40.0,
+            auto_price_cap: None,
             created_at: None,
             updated_at: None,
         },
@@ -579,6 +583,9 @@ async fn the_control_snapshot_caps_each_price_series() {
             min_acceptable_qty: 1,
             allow_partial_order: true,
             active: true,
+            auto_price: false,
+            auto_price_discount_pct: 40.0,
+            auto_price_cap: None,
             created_at: Some(now),
             updated_at: Some(now),
         }])
@@ -612,6 +619,8 @@ async fn the_control_snapshot_caps_each_price_series() {
             allowed_price_max: None,
             allowed_at: None,
             item_type: Some("mutation_component".into()),
+            auto_level: None,
+            auto_level_at: None,
             seen_at: now,
         })
         .expect("snapshot");

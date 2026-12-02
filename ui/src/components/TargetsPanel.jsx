@@ -4,10 +4,12 @@ import { TrendChip } from "./TrendPanel.jsx";
 import { copyText } from "./Modals.jsx";
 import { CollapseToggle } from "./CollapseToggle.jsx";
 import { useCollapsed, useMediaQuery, useStoredChoice } from "../lib/hooks.js";
+import { AUTO_PRICE_DEFAULT_DISCOUNT_PCT } from "../lib/auto-price.js";
 import { countTargetsByStatus, filterTargets } from "../lib/targets.js";
 import {
   cardState,
   drawPixelAvatar,
+  effectiveTargetPrice,
   fixedPrice,
   formatInt,
   formatSignedRlt,
@@ -40,6 +42,33 @@ const TARGET_BATCH_DESKTOP = 12;
 
 function ChartSkeleton({ className = "h-[112px]" }) {
   return <div className={`skeleton border-2 border-line ${className}`} aria-hidden="true" />;
+}
+
+/**
+ * Compact auto-pricing marker for the card target block: it reports the rule
+ * (AUTO −discount%) and, while the worker has not confirmed the adopted level
+ * yet, flags the ceiling as provisional. Both chips reuse the card's existing
+ * `tag` vocabulary (tiny mono type) so they stay readable at phone density.
+ */
+function AutoPriceTag({ discountPct, pending }) {
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      <span
+        className="tag text-gold"
+        title={`Auto target price: the ceiling tracks the market level ${trimPrice(discountPct)}% below it.`}
+      >
+        AUTO <b className="text-gold">-{trimPrice(discountPct)}%</b>
+      </span>
+      {pending ? (
+        <span
+          className="tag text-warn"
+          title="Waiting for the new market level to be confirmed before the ceiling is repriced."
+        >
+          <b className="text-warn">REPRICE?</b>
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 function TargetPriceChart({ history, targetPrice, itemId, request, label }) {
@@ -100,6 +129,18 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
   const rangeMax = Number.isFinite(runtime.allowedPriceMax) ? trimPrice(runtime.allowedPriceMax) : null;
   const hasRange = rangeMin !== null || rangeMax !== null;
   const targetPrice = Number(config.targetPrice);
+  // The card reports the ceiling the worker actually decides against. In auto
+  // mode that is the derived price; the stored targetPrice stays the fallback
+  // and is shown as BASE so the operator can see both figures.
+  const effectiveTarget = effectiveTargetPrice(config);
+  const autoOn = Boolean(config.autoPrice);
+  const autoDiscount = Number(config.autoPriceDiscountPct);
+  const autoDiscountPct =
+    config.autoPriceDiscountPct == null || !Number.isFinite(autoDiscount)
+      ? AUTO_PRICE_DEFAULT_DISCOUNT_PCT
+      : autoDiscount;
+  const autoLevel = Number.isFinite(runtime.autoLevel) ? runtime.autoLevel : null;
+  const autoPending = autoOn && Boolean(runtime.autoPending);
 
   const marketPrice = Number.isFinite(runtime.lastPrice) ? runtime.lastPrice : null;
   const previousMarketPrice = useRef(marketPrice);
@@ -215,8 +256,18 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
           <div className="bg-night-900/70 px-2 py-1.5">
             <span className="label">Target</span>
             <p className="mt-0.5 font-mono text-[15px] font-bold leading-none tabular-nums text-gold">
-              {fixedPrice(targetPrice)}
+              {fixedPrice(effectiveTarget)}
             </p>
+            {autoOn ? (
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                <AutoPriceTag discountPct={autoDiscountPct} pending={autoPending} />
+              </div>
+            ) : null}
+            {autoOn && autoLevel !== null ? (
+              <p className="mt-0.5 truncate font-mono text-[10px] uppercase tracking-[0.04em] text-faint">
+                LEVEL {trimPrice(autoLevel)}
+              </p>
+            ) : null}
           </div>
           <div className="bg-night-900/70 px-2 py-1.5 max-[359px]:col-span-2">
             <span className="label">Profit</span>
@@ -285,17 +336,39 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
         </div>
         <div
           className="bg-gold/5 px-2.5 py-2 sm:px-3"
-          title="Maximum price per item. Orders are sent only when the cheapest listing is at or below it."
+          title={
+            autoOn
+              ? "Effective ceiling derived from the tracked market level and discount; falls back to the base target price until a level is known."
+              : "Maximum price per item. Orders are sent only when the cheapest listing is at or below it."
+          }
         >
-          <div className="flex items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="label">Target</span>
+            {autoOn ? (
+              <AutoPriceTag discountPct={autoDiscountPct} pending={autoPending} />
+            ) : null}
           </div>
           <div className="mt-0.5 flex items-baseline gap-1">
             <strong className="target-price font-mono text-[18px] font-bold leading-none tabular-nums text-gold min-[360px]:text-[20px]">
-              {fixedPrice(targetPrice)}
+              {fixedPrice(effectiveTarget)}
             </strong>
             <span className="font-mono text-[12px] text-faint">RLT</span>
           </div>
+          {autoOn ? (
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2 font-mono text-[11px] uppercase tracking-[0.06em] text-faint">
+              <span>
+                LEVEL{" "}
+                {autoLevel !== null ? (
+                  <b className="text-info">{trimPrice(autoLevel)}</b>
+                ) : (
+                  <b className="text-ink-dim">—</b>
+                )}
+              </span>
+              <span>
+                BASE <b className="text-ink-dim">{trimPrice(targetPrice)}</b>
+              </span>
+            </div>
+          ) : null}
         </div>
         <div
           className="col-span-2 flex items-center justify-between gap-3 bg-gold/5 px-2.5 py-2 sm:px-3"
@@ -340,7 +413,7 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
 
       <TargetPriceChart
         history={runtime.history || []}
-        targetPrice={targetPrice}
+        targetPrice={effectiveTarget}
         itemId={config.itemId}
         request={request}
         label={label}
@@ -369,7 +442,7 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
         <span className="tag">QTY <b>{formatInt(config.desiredQty)}</b></span>
         <span className="tag">HIGH <b>{formatInt(config.highStockThreshold)}</b></span>
         <span className="tag">MIN <b>{formatInt(config.minAcceptableQty)}</b></span>
-        <span className="tag">MAX <b>{fixedPrice(targetPrice * config.desiredQty * 2)}</b></span>
+        <span className="tag">MAX <b>{fixedPrice(effectiveTarget * config.desiredQty * 2)}</b></span>
       </div>
 
       <div className="mt-auto flex items-end justify-between gap-3 border-t-2 border-line pt-2.5">

@@ -12,9 +12,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use crate::constants::TICK_BUFFER_MAX;
 use crate::logger::Logger;
-use crate::model::Target;
+use crate::model::{PriceTick, Target};
 
+mod auto;
 mod failure;
 mod fill;
 mod market;
@@ -93,6 +95,13 @@ pub struct Engine {
     has_token: bool,
     /// Set by the wiring from the number of connected control sockets.
     broadcast_market: bool,
+    /// Capture one [`PriceTick`] per handled frame for offline replay. Off
+    /// unless the operator asks for it; the flush task drains [`Self::ticks`].
+    tick_capture: bool,
+    ticks: Vec<PriceTick>,
+    /// Incremented when the buffer is full, so a failed flush is visible rather
+    /// than silently producing an incomplete replay.
+    ticks_dropped: u64,
 }
 
 impl Engine {
@@ -111,6 +120,9 @@ impl Engine {
             last_history_error_at: 0,
             has_token: false,
             broadcast_market: true,
+            tick_capture: false,
+            ticks: Vec::new(),
+            ticks_dropped: 0,
         }
     }
 
@@ -118,6 +130,42 @@ impl Engine {
     /// while no control socket is connected so a headless worker stays cheap.
     pub fn set_broadcast_enabled(&mut self, enabled: bool) {
         self.broadcast_market = enabled;
+    }
+
+    /// Enables or disables raw tick capture for offline replay.
+    pub fn set_tick_capture(&mut self, enabled: bool) {
+        self.tick_capture = enabled;
+        if !enabled {
+            self.ticks.clear();
+        }
+    }
+
+    /// Number of ticks currently buffered and waiting for the flush task.
+    pub fn buffered_ticks(&self) -> usize {
+        self.ticks.len()
+    }
+
+    /// Ticks dropped because the flusher did not keep up; non-zero means the
+    /// capture is not trustworthy for a replay.
+    pub fn dropped_ticks(&self) -> u64 {
+        self.ticks_dropped
+    }
+
+    /// Hands the buffered ticks to the wiring for one SQLite write.
+    pub fn take_ticks(&mut self) -> Vec<PriceTick> {
+        std::mem::take(&mut self.ticks)
+    }
+
+    /// Adds one handled frame to the capture buffer.
+    pub(super) fn record_tick(&mut self, tick: PriceTick) {
+        if !self.tick_capture {
+            return;
+        }
+        if self.ticks.len() >= TICK_BUFFER_MAX {
+            self.ticks_dropped += 1;
+            return;
+        }
+        self.ticks.push(tick);
     }
 
     fn now(&self) -> i64 {

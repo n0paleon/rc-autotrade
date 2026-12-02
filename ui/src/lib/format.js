@@ -159,6 +159,22 @@ export function isRecent(ts, windowMs) {
   return Number.isFinite(ts) && Date.now() - ts < windowMs;
 }
 
+/**
+ * The ceiling the worker actually decides against.
+ *
+ * With auto pricing on, the worker recomputes it from the tracked market level
+ * and the discount, so the base `targetPrice` is only a fallback until a level
+ * is known. `runtime.effectiveTargetPrice` is `null` while unknown; a
+ * non-positive value is treated the same way because the card must keep
+ * showing the base target instead of a placeholder.
+ */
+export function effectiveTargetPrice(config) {
+  const runtime = config?.runtime || {};
+  const effective = Number(runtime.effectiveTargetPrice);
+  if (Number.isFinite(effective) && effective > 0) return effective;
+  return Number(config?.targetPrice);
+}
+
 export function runtimeHot(config) {
   const runtime = config?.runtime || {};
   // Same stock the worker may order against: while a recent order or fill is
@@ -166,10 +182,13 @@ export function runtimeHot(config) {
   // and showing that number as payable would light up a buy the engine refuses.
   const effective = runtimeEffectiveStock(config);
   const stock = Number.isFinite(effective) ? effective : runtime.lastStock;
+  // Compare against the same auto ceiling the engine uses; a target in auto
+  // mode is not "hot" while the market sits above its derived price.
+  const ceiling = effectiveTargetPrice(config);
   return Boolean(
     config?.active &&
       Number.isFinite(runtime.lastPrice) &&
-      runtime.lastPrice <= Number(config.targetPrice) + 1e-9 &&
+      runtime.lastPrice <= ceiling + 1e-9 &&
       Number.isFinite(stock) &&
       stock >= config.minAcceptableQty
   );

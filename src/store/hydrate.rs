@@ -179,6 +179,7 @@ impl Store {
             .prepare(
                 "SELECT item_id, label, item_type, rarity_color, target_price, desired_qty,
                         high_stock_threshold, min_acceptable_qty, allow_partial_order, active,
+                        auto_price, auto_price_discount_pct, auto_price_cap,
                         created_at, updated_at
                  FROM targets ORDER BY created_at ASC, item_id ASC",
             )
@@ -196,8 +197,11 @@ impl Store {
                     min_acceptable_qty: row.get(7)?,
                     allow_partial_order: row.get::<_, i64>(8)? != 0,
                     active: row.get::<_, i64>(9)? != 0,
-                    created_at: row.get(10)?,
-                    updated_at: row.get(11)?,
+                    auto_price: row.get::<_, i64>(10)? != 0,
+                    auto_price_discount_pct: row.get(11)?,
+                    auto_price_cap: row.get(12)?,
+                    created_at: row.get(13)?,
+                    updated_at: row.get(14)?,
                 })
             })
             .map_err(|e| format!("could not read targets: {e}"))?;

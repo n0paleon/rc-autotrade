@@ -19,6 +19,11 @@ use super::reconcile::price_key;
 #[derive(Debug, Clone)]
 pub(super) struct MinuteAgg {
     pub(super) bucket: i64,
+    /// Width of this aggregator's window. The chart uses one minute; the auto
+    /// price tracker uses a much shorter bucket and passes its own width in.
+    bucket_ms: i64,
+    /// How long a candidate price must hold before the bucket accepts it.
+    dwell_ms: i64,
     /// Price that currently rules the minute.
     pub(super) settled: f64,
     /// Instant up to which `settled` has been accrued into `weights`.
@@ -39,11 +44,27 @@ pub(super) struct MinuteAgg {
 }
 
 impl MinuteAgg {
+    /// The chart's ordinary one-minute aggregator.
     pub(super) fn start(bucket: i64, price: f64, at: i64) -> Self {
+        Self::start_with(bucket, price, at, PRICE_BUCKET_MS, PRICE_SETTLE_DWELL_MS)
+    }
+
+    /// The same duration-weighted median over a caller-chosen window and dwell
+    /// guard. Used by the auto price tracker, whose window is seconds rather
+    /// than a minute while its dwell guard is longer than the chart's.
+    pub(super) fn start_with(
+        bucket: i64,
+        price: f64,
+        at: i64,
+        bucket_ms: i64,
+        dwell_ms: i64,
+    ) -> Self {
         Self {
             bucket,
+            bucket_ms: bucket_ms.max(1),
+            dwell_ms: dwell_ms.max(0),
             settled: price,
-            accrued_to: at.clamp(bucket, bucket + PRICE_BUCKET_MS),
+            accrued_to: at.clamp(bucket, bucket + bucket_ms.max(1)),
             candidate: None,
             weights: BTreeMap::new(),
             low: price,
@@ -55,7 +76,7 @@ impl MinuteAgg {
 
     /// Records the price seen at `at` and returns the running minute close.
     pub(super) fn observe(&mut self, at: i64, price: f64) -> f64 {
-        let at = at.clamp(self.bucket, self.bucket + PRICE_BUCKET_MS);
+        let at = at.clamp(self.bucket, self.bucket + self.bucket_ms);
         self.accrue(at);
         // The raw band sees every print, including a candidate that may never
         // pass the dwell guard.
@@ -64,7 +85,7 @@ impl MinuteAgg {
         if price_key(price) != price_key(self.settled) {
             match self.candidate {
                 Some((candidate, since)) if price_key(candidate) == price_key(price) => {
-                    if at - since >= PRICE_SETTLE_DWELL_MS {
+                    if at - since >= self.dwell_ms {
                         self.settled = price;
                         self.candidate = None;
                         self.low = self.low.min(price);
@@ -81,7 +102,7 @@ impl MinuteAgg {
 
     /// Accrues the settled price up to `until`, but never past the bucket end.
     fn accrue(&mut self, until: i64) {
-        let until = until.clamp(self.bucket, self.bucket + PRICE_BUCKET_MS);
+        let until = until.clamp(self.bucket, self.bucket + self.bucket_ms);
         if until > self.accrued_to {
             *self.weights.entry(price_key(self.settled)).or_insert(0) += until - self.accrued_to;
             self.accrued_to = until;
@@ -108,8 +129,27 @@ impl MinuteAgg {
     }
 
     /// Final close for the bucket, including the tail after the last frame.
+    ///
+    /// A candidate that was seen for at least the dwell guard before the bucket
+    /// ended is promoted here even if no later frame confirmed it. The feed is
+    /// change-driven, so "no frame since" means "price unchanged": without this,
+    /// a sparse item (frames further apart than the dwell) could never move the
+    /// auto level at all, and a target whose frames arrive once per bucket would
+    /// trade on its boot level forever.
     pub(super) fn close(&mut self) -> f64 {
-        self.accrue(self.bucket + PRICE_BUCKET_MS);
+        let end = self.bucket + self.bucket_ms;
+        if let Some((candidate, since)) = self.candidate {
+            let since = since.clamp(self.bucket, end);
+            if end.saturating_sub(since) >= self.dwell_ms {
+                self.accrue(since);
+                self.settled = candidate;
+                self.low = self.low.min(candidate);
+                self.high = self.high.max(candidate);
+                self.candidate = None;
+                self.accrued_to = since;
+            }
+        }
+        self.accrue(end);
         self.median()
     }
 

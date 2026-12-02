@@ -16,6 +16,13 @@ pub struct MarketSnapshot {
     pub allowed_at: Option<i64>,
     #[serde(default)]
     pub item_type: Option<String>,
+    /// Last auto-price level the worker tracked, so a restart resumes the same
+    /// ceiling instead of falling back to the stored target for a minute.
+    #[serde(default)]
+    pub auto_level: Option<f64>,
+    /// When that level was last moved. Only used for debugging the boot path.
+    #[serde(default)]
+    pub auto_level_at: Option<i64>,
     pub seen_at: i64,
 }
 

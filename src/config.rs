@@ -24,6 +24,11 @@ pub struct Config {
     pub system_sample_ms: i64,
     pub mock: bool,
     pub mock_interval_ms: i64,
+    /// Capture every handled market frame of a target into `price_ticks`.
+    ///
+    /// Off by default: this exists for offline tuning of the sub-minute
+    /// auto-price parameters, not for normal operation.
+    pub tick_capture: bool,
     pub log_level: String,
     pub cwd: PathBuf,
 }
@@ -164,6 +169,7 @@ impl Config {
             system_sample_ms,
             mock: read_bool(get("MOCK").as_ref(), false),
             mock_interval_ms: read_int(get("MOCK_INTERVAL_MS").as_ref(), 1_400).clamp(200, 10_000),
+            tick_capture: read_bool(get("RC_TICK_CAPTURE").as_ref(), false),
             log_level,
             cwd: cwd.to_path_buf(),
         })

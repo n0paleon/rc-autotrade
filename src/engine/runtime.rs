@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
+use crate::autoprice::LevelTracker;
 use crate::depth::Fill;
 use crate::trend::{Point, TrendSignal};
 
@@ -50,6 +51,14 @@ pub(super) struct Runtime {
     pub(super) allowed_price_min: Option<f64>,
     pub(super) allowed_price_max: Option<f64>,
     pub(super) allowed_at: Option<i64>,
+    /// Auto-price level tracker for a target that derives its ceiling from the
+    /// market. `None` until auto price is enabled (or hydrated), so a fleet
+    /// that does not use it pays nothing.
+    pub(super) auto: Option<LevelTracker>,
+    /// The short bucket whose duration-weighted median feeds the tracker. It is
+    /// separate from [`Self::minute`] on purpose: the auto target needs a
+    /// 15-second observation while the chart needs a one-minute close.
+    pub(super) auto_bucket: Option<MinuteAgg>,
     pub(super) history: Vec<Point>,
     /// Robust close for the minute currently being built.
     pub(super) minute: Option<MinuteAgg>,
@@ -101,6 +110,8 @@ impl Runtime {
             allowed_price_min: None,
             allowed_price_max: None,
             allowed_at: None,
+            auto: None,
+            auto_bucket: None,
             history: Vec::new(),
             minute: None,
             fill_history: Vec::new(),

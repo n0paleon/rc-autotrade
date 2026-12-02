@@ -353,10 +353,26 @@ impl Engine {
             return events;
         }
 
+        // A follow-up is a new order and must respect the ceiling that is
+        // current *now*, not the one the parent was decided against: lowering
+        // the target between submit and fill is exactly how an operator stops
+        // the rest of a level from being bought. Auto price resolves the same
+        // way the frame path does, so a level move since the fill also counts.
+        let ceiling = {
+            let runtime = self.runtime_for(&config.item_id, config.desired_qty);
+            crate::autoprice::effective_target(
+                config.target_price,
+                config.auto_price,
+                runtime.auto.as_ref(),
+                config.auto_price_discount_pct,
+                config.auto_price_cap,
+            )
+            .0
+        };
         let plan = plan_order(
             crate::rules::PlanInput {
                 active: config.active,
-                target_price: config.target_price,
+                target_price: ceiling,
                 // A fill is a fresh look at the same level, so the target's
                 // normal per-signal quantity applies. It is deliberately not
                 // the intent's unfilled remainder: when `sent < ready` the book
@@ -373,7 +389,7 @@ impl Engine {
             pending.unit_price,
             available as f64,
             false,
-            Some(config.target_price),
+            Some(ceiling),
         );
         if !plan.is_buy() {
             self.logger.info(
@@ -412,6 +428,7 @@ impl Engine {
             config,
             label,
             &pending.item_type,
+            ceiling,
             qty,
             false,
             (pending.unit_price * PRICE_SCALE).round(),

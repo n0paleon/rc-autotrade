@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Icon, ModalShell, ToggleRow, useModalClose } from "./ModalShell.jsx";
 import {
+  AUTO_PRICE_DEFAULT_DISCOUNT_PCT,
+  AUTO_PRICE_DISCOUNT_MAX,
+  AUTO_PRICE_DISCOUNT_MIN,
+  autoPriceDefaults,
+  autoPreviewTarget,
+  seedDiscountPct,
+  validateAutoPriceFields
+} from "../lib/auto-price.js";
+import {
   applyTotalPriceMarkup,
   fixedPrice,
   normalizeItemId,
@@ -74,6 +83,17 @@ function validateTargetLocally(target) {
   } else if (Number.isInteger(target.desiredQty) && target.minAcceptableQty > target.desiredQty) {
     errors.minAcceptableQty = "Minimum cannot exceed desired qty.";
   }
+  // Auto pricing is optional, but an enabled block must carry a usable
+  // discount/cap. The fixed target price is still validated above: the worker
+  // falls back to it whenever no level is known.
+  Object.assign(
+    errors,
+    validateAutoPriceFields({
+      autoPrice: target.autoPrice,
+      discount: target.autoPriceDiscountPct,
+      cap: target.autoPriceCap
+    })
+  );
   return errors;
 }
 
@@ -103,6 +123,17 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
   );
   const [allowPartialOrder, setAllowPartialOrder] = useState(config?.allowPartialOrder !== false);
   const [active, setActive] = useState(config?.active !== false);
+  // Auto pricing is opt-in so a fresh deploy keeps the familiar fixed ceiling.
+  // A target saved before the feature existed has none of the fields; those
+  // open with the same defaults the server applies (40% discount, no cap).
+  const autoDefaults = autoPriceDefaults(config);
+  const [autoPriceOn, setAutoPriceOn] = useState(autoDefaults.autoPrice);
+  const [autoPriceDiscountPct, setAutoPriceDiscountPct] = useState(autoDefaults.discount);
+  const [autoPriceCap, setAutoPriceCap] = useState(autoDefaults.cap);
+  // Tracks whether the operator has typed a discount. Until they do, switching
+  // auto on seeds the discount from the current target vs the live level, so
+  // enabling it does not move the ceiling on day one.
+  const [autoDiscountTouched, setAutoDiscountTouched] = useState(false);
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const [auto, setAuto] = useState(() => {
@@ -244,16 +275,31 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
     Number.isFinite(targetNumber) &&
     targetNumber > 0 &&
     marketPrice <= targetNumber;
+  // Preview of the auto ceiling for the current form state. `marketPrice` is
+  // the level proxy: the watched item's live quote, or the hydrated runtime
+  // price while editing a target before its first frame arrives.
+  const autoPreview = autoPriceOn
+    ? autoPreviewTarget(marketPrice, autoPriceDiscountPct, autoPriceCap)
+    : null;
+  const autoUncapped = autoPriceOn
+    ? autoPreviewTarget(marketPrice, autoPriceDiscountPct, null)
+    : null;
+  const capNumber = String(autoPriceCap).trim() === "" ? null : Number(autoPriceCap);
+  const showCap = autoPreview !== null && Number.isFinite(capNumber) && capNumber > 0;
+  // Seeded discount for the "Use current target" button; `null` also disables it.
+  const seedDiscount = seedDiscountPct(targetNumber, marketPrice);
 
   const maxSpend = useMemo(() => {
-    const price = Number(targetPrice) || 0;
+    // With auto on and a level known, the effective ceiling stands in for the
+    // stored target; otherwise the stored target is the fallback price.
+    const price = autoPreview ?? (Number(targetPrice) || 0);
     const qty = Number(desiredQty) || 0;
     if (!(price > 0 && qty > 0)) return "—";
-    // Worst case: price at the target ceiling, high-stock doubling active, and
-    // the marketplace taking the whole total-price headroom.
+    // Worst case: price at the effective ceiling, high-stock doubling active,
+    // and the marketplace taking the whole total-price headroom.
     const ceiling = applyTotalPriceMarkup(price * qty * 2, markupPct);
     return `${fixedPrice(ceiling)} RLT`;
-  }, [targetPrice, desiredQty, markupPct]);
+  }, [autoPreview, targetPrice, desiredQty, markupPct]);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -266,7 +312,12 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
       highStockThreshold: Number(highStockThreshold),
       minAcceptableQty: Number(minAcceptableQty),
       allowPartialOrder,
-      active
+      active,
+      // Keep the raw form strings until validation has run: the discount/cap
+      // helpers report empty or malformed values that `Number("")` would hide.
+      autoPrice: autoPriceOn,
+      autoPriceDiscountPct,
+      autoPriceCap
     };
     const localErrors = validateTargetLocally(target);
     setErrors(localErrors);
@@ -275,11 +326,25 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
       return;
     }
 
+    // The wire model wants numbers, not the form's strings. The discount can
+    // only be invalid here while auto pricing is off (validation blocks it
+    // otherwise), in which case the stored default is the sane payload.
+    const rawDiscount = Number(autoPriceDiscountPct);
+    const autoPriceDiscountPctValue = Number.isFinite(rawDiscount)
+      ? Math.min(AUTO_PRICE_DISCOUNT_MAX, Math.max(AUTO_PRICE_DISCOUNT_MIN, rawDiscount))
+      : AUTO_PRICE_DEFAULT_DISCOUNT_PCT;
+    const rawCap = String(autoPriceCap).trim() === "" ? null : Number(autoPriceCap);
+    const payload = {
+      ...target,
+      autoPriceDiscountPct: autoPriceDiscountPctValue,
+      autoPriceCap: Number.isFinite(rawCap) && rawCap > 0 ? rawCap : null
+    };
+
     setBusy(true);
     // `saveTarget` writes the optimistic config before it awaits the request.
     // Close the dialog right away so the updated card is what the operator sees;
     // a rejection rolls the card back and reports the reason as a toast.
-    const saving = worker.saveTarget(target, config?.itemId);
+    const saving = worker.saveTarget(payload, config?.itemId);
     close();
     try {
       await saving;
@@ -529,13 +594,130 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
             <span>Max spend per fill</span>
             <output className="output-box">{maxSpend}</output>
             <small>
-              Target × doubled quantity ceiling
+              {autoPreview !== null
+                ? "Effective auto ceiling × doubled quantity"
+                : autoPriceOn
+                  ? "No level known yet — the fixed target price is the fallback × doubled quantity"
+                  : "Target × doubled quantity ceiling"}
               {Number(markupPct) > 0 ? `, including the ${Number(markupPct)}% total-price markup` : ""}.
             </small>
           </div>
         </div>
 
         <div className="space-y-2">
+          <ToggleRow
+            checked={autoPriceOn}
+            onChange={(next) => {
+              setAutoPriceOn(next);
+              // First enable: reproduce the operator's current manual ceiling
+              // instead of jumping to the 40% default. A typed discount always
+              // wins; `seedDiscount` is null when the target is not a discount
+              // against the live level, and then the default stays.
+              if (next && !autoDiscountTouched && seedDiscount !== null) {
+                setAutoPriceDiscountPct(String(seedDiscount));
+              }
+            }}
+            title="Auto target price"
+            hint="Track the market level and buy at level × (1 - discount). Turn off to use the fixed target price."
+          />
+          {autoPriceOn ? (
+            <div className="space-y-3 border-2 border-line bg-night-950/60 p-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="field">
+                  <span>Discount %</span>
+                  <input
+                    className={`input${errors.autoPriceDiscountPct ? " border-danger/60" : ""}`}
+                    name="autoPriceDiscountPct"
+                    value={autoPriceDiscountPct}
+                    onChange={(event) => {
+                      setAutoDiscountTouched(true);
+                      setAutoPriceDiscountPct(event.target.value);
+                    }}
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    min={AUTO_PRICE_DISCOUNT_MIN}
+                    max={AUTO_PRICE_DISCOUNT_MAX}
+                    placeholder="e.g. 40"
+                    aria-invalid={Boolean(errors.autoPriceDiscountPct)}
+                    aria-describedby={
+                      errors.autoPriceDiscountPct ? "auto-discount-error" : undefined
+                    }
+                    required
+                  />
+                  <small>Ceiling = level × (1 − discount / 100).</small>
+                  <FieldError id="auto-discount-error" message={errors.autoPriceDiscountPct} />
+                </label>
+                <label className="field">
+                  <span>Max ceiling (RLT)</span>
+                  <input
+                    className={`input${errors.autoPriceCap ? " border-danger/60" : ""}`}
+                    name="autoPriceCap"
+                    value={autoPriceCap}
+                    onChange={(event) => setAutoPriceCap(event.target.value)}
+                    type="number"
+                    inputMode="decimal"
+                    step="0.000001"
+                    min="0.000001"
+                    placeholder="No cap"
+                    aria-invalid={Boolean(errors.autoPriceCap)}
+                    aria-describedby={errors.autoPriceCap ? "auto-cap-error" : undefined}
+                  />
+                  <small>Never pay above this even if auto would. Leave empty for no cap.</small>
+                  <FieldError id="auto-cap-error" message={errors.autoPriceCap} />
+                </label>
+              </div>
+
+              <div className="border-2 border-dashed border-line/80 px-2.5 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="label">Auto preview</span>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    type="button"
+                    disabled={seedDiscount === null}
+                    title={
+                      seedDiscount === null
+                        ? "Needs a valid target price below the live market price."
+                        : `Seed the discount from the current target: ${trimPrice(seedDiscount)}% below the live level.`
+                    }
+                    onClick={() => {
+                      if (seedDiscount !== null) {
+                        setAutoDiscountTouched(true);
+                        setAutoPriceDiscountPct(String(seedDiscount));
+                      }
+                    }}
+                  >
+                    Use current target
+                  </button>
+                </div>
+                {autoPreview !== null ? (
+                  <div className="mt-1.5 space-y-1 font-mono text-meta tabular-nums">
+                    <p className="flex flex-wrap items-baseline gap-x-1.5">
+                      <span className="text-[12px] uppercase tracking-[0.08em] text-faint">LEVEL</span>
+                      <b className="text-info">{trimPrice(marketPrice)}</b>
+                      <span className="text-faint">→</span>
+                      <span className="text-[12px] uppercase tracking-[0.08em] text-faint">TARGET</span>
+                      <b className="text-gold">{trimPrice(autoPreview)}</b>
+                      <span className="text-[12px] text-faint">RLT</span>
+                    </p>
+                    {showCap ? (
+                      <p className="text-label uppercase tracking-[0.08em] text-faint">
+                        CAP min(<span className="text-ink-dim">{trimPrice(autoUncapped)}</span>,{" "}
+                        <span className="text-ink-dim">{trimPrice(capNumber)}</span>)
+                      </p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <p className="mt-1.5 font-mono text-meta leading-relaxed text-faint">
+                    Waiting for a live market price to preview the ceiling.
+                  </p>
+                )}
+                <small className="mt-1.5 block text-meta leading-snug text-faint">
+                  Until the worker knows a market level it falls back to the fixed target price.
+                </small>
+              </div>
+            </div>
+          ) : null}
           <ToggleRow
             checked={allowPartialOrder}
             onChange={setAllowPartialOrder}

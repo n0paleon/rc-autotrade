@@ -376,6 +376,8 @@ export default function TrendPanel({ configs, onEdit, onSummary }) {
 
     for (const config of Array.isArray(configs) ? configs : []) {
       const trend = config?.runtime?.trend;
+      // The trend model is advisory and stays keyed on the stored target; the
+      // card and the planner use the auto ceiling instead.
       const target = Number(config?.targetPrice);
       if (!trend || trend.status !== "ok" || !Number.isFinite(trend.trend)) {
         if (trend?.status === "stale") frozen += 1;

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod auto;
 mod fills;
 mod market;
 mod orders;
@@ -55,6 +56,9 @@ pub(super) fn harness() -> Harness {
         min_acceptable_qty: 1,
         allow_partial_order: true,
         active: true,
+        auto_price: false,
+        auto_price_discount_pct: 40.0,
+        auto_price_cap: None,
         created_at: None,
         updated_at: None,
     };

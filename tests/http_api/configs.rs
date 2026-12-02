@@ -74,6 +74,68 @@ async fn invalid_targets_return_field_errors() {
 }
 
 #[tokio::test]
+async fn auto_price_fields_survive_the_http_round_trip() {
+    let dir = temp_dir();
+    let upstream_calls = Arc::new(Mutex::new(0));
+    let upstream = spawn_upstream(upstream_calls).await;
+    let base = spawn_worker(dir.clone(), upstream).await;
+    let client = reqwest::Client::new();
+
+    let response = client
+        .post(format!("{base}/api/configs"))
+        .bearer_auth(TOKEN)
+        .json(&json!({
+            "itemId": ITEM_ID,
+            "targetPrice": 0.1,
+            "autoPrice": true,
+            "autoPriceDiscountPct": 35.5,
+            "autoPriceCap": 0.25,
+            "desiredQty": 10,
+            "highStockThreshold": 20,
+            "minAcceptableQty": 1
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let body: Value = response.json().await.unwrap();
+    let config = &body["configs"][0];
+    assert_eq!(config["autoPrice"], true);
+    assert_eq!(config["autoPriceDiscountPct"], 35.5);
+    assert_eq!(config["autoPriceCap"], 0.25);
+    // Before a live level exists the worker serves the stored fallback as the
+    // effective ceiling, not a guessed one.
+    assert_eq!(config["runtime"]["effectiveTargetPrice"], 0.1);
+    assert_eq!(config["runtime"]["baseTargetPrice"], 0.1);
+    assert!(config["runtime"]["autoLevel"].is_null());
+
+    // Out-of-range auto fields are rejected like any other field error.
+    let response = client
+        .post(format!("{base}/api/configs"))
+        .bearer_auth(TOKEN)
+        .json(&json!({
+            "itemId": "65aa0001d3e4f5061728394a",
+            "targetPrice": 0.1,
+            "autoPrice": true,
+            "autoPriceDiscountPct": 95,
+            "desiredQty": 10,
+            "highStockThreshold": 20,
+            "minAcceptableQty": 1
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 422);
+    let body: Value = response.json().await.unwrap();
+    assert!(
+        body["fields"]["autoPriceDiscountPct"].as_str().is_some(),
+        "{body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn control_walks_off_shadow_live_and_never_jumps() {
     let dir = temp_dir();
     let upstream_calls = Arc::new(Mutex::new(0));

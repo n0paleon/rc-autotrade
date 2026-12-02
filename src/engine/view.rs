@@ -85,7 +85,7 @@ impl Engine {
                 continue;
             };
             let label = label_for(Some(config), &key);
-            out.insert(key, runtime_json(runtime, label, history_limit));
+            out.insert(key, runtime_json(runtime, config, label, history_limit));
         }
         Value::Object(out)
     }
@@ -101,10 +101,18 @@ fn history_tail(history: &[Point], limit: Option<usize>) -> &[Point] {
 
 pub(super) fn runtime_json(
     runtime: &Runtime,
+    config: &crate::model::Target,
     label: String,
     history_limit: Option<usize>,
 ) -> Value {
     let mut value = serde_json::Map::new();
+    let (effective_target_price, _) = crate::autoprice::effective_target(
+        config.target_price,
+        config.auto_price,
+        runtime.auto.as_ref(),
+        config.auto_price_discount_pct,
+        config.auto_price_cap,
+    );
     value.insert("label".into(), json!(label));
     value.insert("lastPrice".into(), json!(runtime.last_price));
     value.insert("lastStock".into(), json!(runtime.last_stock));
@@ -115,6 +123,25 @@ pub(super) fn runtime_json(
     value.insert("allowedPriceMin".into(), json!(runtime.allowed_price_min));
     value.insert("allowedPriceMax".into(), json!(runtime.allowed_price_max));
     value.insert("allowedAt".into(), json!(runtime.allowed_at));
+    // Auto price: the derived ceiling the engine uses, the stored fallback it
+    // would use without a level, and the level itself so the deck can explain
+    // every ceiling it renders.
+    value.insert("effectiveTargetPrice".into(), json!(effective_target_price));
+    value.insert("baseTargetPrice".into(), json!(config.target_price));
+    value.insert("autoPrice".into(), json!(config.auto_price));
+    value.insert(
+        "autoPriceDiscountPct".into(),
+        json!(config.auto_price_discount_pct),
+    );
+    value.insert("autoPriceCap".into(), json!(config.auto_price_cap));
+    value.insert(
+        "autoLevel".into(),
+        json!(runtime.auto.as_ref().map(|tracker| tracker.level())),
+    );
+    value.insert(
+        "autoPending".into(),
+        json!(runtime.auto.as_ref().is_some_and(|t| t.is_pending())),
+    );
     value.insert(
         "history".into(),
         serde_json::to_value(history_tail(&runtime.history, history_limit)).unwrap_or(Value::Null),

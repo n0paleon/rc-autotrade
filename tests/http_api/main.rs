@@ -50,6 +50,7 @@ pub(crate) fn config(data_dir: std::path::PathBuf, api_base: String) -> Config {
         system_sample_ms: 2_000,
         mock: false,
         mock_interval_ms: 1_400,
+        tick_capture: false,
         log_level: "error".into(),
         cwd: std::env::temp_dir(),
     }

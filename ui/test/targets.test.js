@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 
+import { autoPriceDefaults, validateAutoPriceFields } from "../src/lib/auto-price.js";
 import { countTargetsByStatus, filterTargets, targetIsActive } from "../src/lib/targets.js";
 
 const fleet = [
@@ -67,4 +68,48 @@ test("search matches the item id and tolerates missing fields", () => {
   assert.deepEqual(filterTargets([{ itemId: "x" }], { search: "" }).length, 1);
   assert.deepEqual(filterTargets([{}], { search: "x" }), []);
   assert.deepEqual(filterTargets(null, { statusFilter: "active" }), []);
+});
+
+test("the target form opens auto pricing with model defaults", () => {
+  // A fresh deploy and a target saved before the feature existed must open
+  // with the same values the server would apply.
+  const legacy = { itemId: "old", targetPrice: 0.1, desiredQty: 10 };
+  assert.deepEqual(autoPriceDefaults(null), { autoPrice: false, discount: "40", cap: "" });
+  assert.deepEqual(autoPriceDefaults(legacy), { autoPrice: false, discount: "40", cap: "" });
+
+  assert.deepEqual(
+    autoPriceDefaults({
+      autoPrice: true,
+      autoPriceDiscountPct: 37.5,
+      autoPriceCap: 2.5
+    }),
+    { autoPrice: true, discount: "37.5", cap: "2.5" }
+  );
+  // 0% is a meaningful discount and must survive the defaults.
+  assert.deepEqual(
+    autoPriceDefaults({ autoPrice: true, autoPriceDiscountPct: 0, autoPriceCap: null }),
+    { autoPrice: true, discount: "0", cap: "" }
+  );
+});
+
+test("validateAutoPriceFields only constrains the enabled block", () => {
+  // Hidden fields keep their last value but must not block a save.
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: false, discount: "abc", cap: "-1" }), {});
+  assert.deepEqual(validateAutoPriceFields(), {});
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: "40", cap: "" }), {});
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: 37.5, cap: 2.5 }), {});
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: 0, cap: "" }), {});
+
+  // Empty and out-of-range discounts are rejected.
+  for (const discount of ["", " ", "abc", -1, 91, "91", Number.NaN]) {
+    assert.ok(validateAutoPriceFields({ autoPrice: true, discount, cap: "" }).autoPriceDiscountPct);
+  }
+
+  // Caps: empty/absent means no cap; a positive value with <= 6 decimals is
+  // fine, exponent notation included.
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: "40", cap: null }), {});
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: "40", cap: "1e-3" }), {});
+  for (const cap of ["0", "-1", "abc", "1.1234567", "0.0000001"]) {
+    assert.ok(validateAutoPriceFields({ autoPrice: true, discount: "40", cap }).autoPriceCap);
+  }
 });

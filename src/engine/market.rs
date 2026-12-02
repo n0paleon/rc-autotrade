@@ -271,6 +271,37 @@ impl Engine {
             )
         };
 
+        // Auto price is resolved before anything is decided *and* before the
+        // observation is fed back: the frame must be judged against the ceiling
+        // that existed when it arrived, otherwise a cheap frame could trigger a
+        // buy and reprice the ceiling with the same tick.
+        let settings = store.state.settings;
+        let healthy = {
+            let runtime = self.runtime_for(&config.item_id, desired_qty);
+            settings.mode.plans()
+                && !runtime.inflight
+                && now >= runtime.blocked_until
+                && runtime.reconcile.is_none()
+        };
+        let auto_price = self.auto_price_for_frame(&config, now, best.unit_price, healthy);
+        let effective_target = auto_price.ceiling;
+
+        // Replay capture: one row per handled frame, including the config of
+        // that moment. It stays off the hot path (an in-memory push) and the
+        // wiring flushes it in batches; see `price_ticks`.
+        self.record_tick(crate::model::PriceTick {
+            item_id: config.item_id.clone(),
+            at: now,
+            price: best.unit_price,
+            stock: best.quantity,
+            total_count: event.total_count,
+            healthy,
+            base_target: config.target_price,
+            auto_price: config.auto_price,
+            discount_pct: config.auto_price_discount_pct,
+            cap: config.auto_price_cap,
+        });
+
         self.persist_market(
             store,
             &config,
@@ -297,14 +328,13 @@ impl Engine {
             (effective, runtime.reconcile.is_some())
         };
 
-        let settings = store.state.settings;
         let blocked = !settings.mode.plans();
         let plan = plan_order(
             config.plan_input(),
             best.unit_price,
             effective_stock as f64,
             blocked,
-            Some(config.target_price),
+            Some(effective_target),
         );
         let hot = plan.action == Action::Buy;
         // While off, report the plan the engine *would* have made. The gate
@@ -317,7 +347,7 @@ impl Engine {
                 best.unit_price,
                 effective_stock as f64,
                 false,
-                Some(config.target_price),
+                Some(effective_target),
             )
         } else {
             plan
@@ -374,7 +404,17 @@ impl Engine {
                 stock: best.quantity,
                 effective_stock,
                 reconciling,
-                target_price: config.target_price,
+                // `target_price` is the ceiling the decision actually used. The
+                // stored fallback and the auto level are carried separately so
+                // the deck can show both.
+                target_price: effective_target,
+                effective_target_price: effective_target,
+                base_target_price: config.target_price,
+                auto_price: config.auto_price,
+                auto_price_discount_pct: config.auto_price_discount_pct,
+                auto_price_cap: config.auto_price_cap,
+                auto_level: auto_price.level,
+                auto_pending: auto_price.pending,
                 desired_qty,
                 allowed_price_min: allowed_min,
                 allowed_price_max: allowed_max,
@@ -395,7 +435,15 @@ impl Engine {
                 .last_in_range_at = now;
         }
 
-        self.log_scan(&config, best.unit_price, effective_stock, &observed, now);
+        self.log_scan(
+            &config,
+            best.unit_price,
+            effective_stock,
+            &observed,
+            now,
+            effective_target,
+            auto_price.level,
+        );
 
         if !hot {
             return events;
@@ -405,6 +453,7 @@ impl Engine {
             &config,
             &label,
             &item_type,
+            effective_target,
             plan.qty.unwrap_or(1),
             plan.doubled.unwrap_or(false),
             best.price_raw,
@@ -429,6 +478,7 @@ impl Engine {
     /// log could lag the (250 ms coalesced) market tick indefinitely. Bursts
     /// are flattened to one line per [`SCAN_LOG_MIN_INTERVAL_MS`]; nothing is
     /// emitted until the floor has passed, so the newest frame wins.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn log_scan(
         &mut self,
         config: &Target,
@@ -436,6 +486,8 @@ impl Engine {
         stock: i64,
         plan: &Plan,
         now: i64,
+        target: f64,
+        auto_level: Option<f64>,
     ) {
         let current = ScanState::new(price, stock);
         let runtime = self.runtime_for(&config.item_id, config.desired_qty);
@@ -454,23 +506,25 @@ impl Engine {
 
         let label = label_for(Some(config), &config.item_id);
         let delta = previous.map_or_else(String::new, |previous| scan_delta(previous, current));
-        let message = if plan.action == Action::Buy {
+        // One short suffix whenever the ceiling is derived: it makes every
+        // "why did it buy at that price?" question answerable from the log.
+        let auto = auto_level.map_or_else(String::new, |level| {
             format!(
-                "{label} {price:.6} RLT ×{stock}{delta} — IN RANGE (target {:.6})",
-                config.target_price
+                " [auto level {level:.6}, -{}%]",
+                config.auto_price_discount_pct
             )
-        } else if price <= config.target_price {
+        });
+        let message = if plan.action == Action::Buy {
+            format!("{label} {price:.6} RLT ×{stock}{delta} — IN RANGE (target {target:.6}){auto}")
+        } else if price <= target {
             // `plan.reason` is the real reason: callers pass the observed plan
             // (evaluated even while off), never the gated one.
             format!(
-                "{label} {price:.6} RLT ×{stock}{delta} — IN RANGE, waiting ({})",
+                "{label} {price:.6} RLT ×{stock}{delta} — IN RANGE, waiting ({}){auto}",
                 plan.reason.unwrap_or("unknown")
             )
         } else {
-            format!(
-                "{label} {price:.6} RLT ×{stock}{delta} — above target {:.6}",
-                config.target_price
-            )
+            format!("{label} {price:.6} RLT ×{stock}{delta} — above target {target:.6}{auto}")
         };
         self.logger.info("scan", message);
     }

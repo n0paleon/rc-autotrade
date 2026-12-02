@@ -30,7 +30,11 @@ fn persists_targets_and_settings_across_reopen() {
     let logger = Arc::new(Logger::new("error"));
     {
         let mut store = Store::open(dir.clone(), logger.clone()).unwrap();
-        store.upsert_config(target("6319f7baa8ce530569ed16b9"), None);
+        let mut auto = target("6319f7baa8ce530569ed16b9");
+        auto.auto_price = true;
+        auto.auto_price_discount_pct = 33.5;
+        auto.auto_price_cap = Some(0.08);
+        store.upsert_config(auto, None);
         let patch = validation::SettingsPatch {
             mode: Some(Mode::Off),
             total_price_markup_pct: Some(7.5),
@@ -42,6 +46,10 @@ fn persists_targets_and_settings_across_reopen() {
     let store = Store::open(dir.clone(), logger).unwrap();
     assert_eq!(store.state.configs.len(), 1);
     assert_eq!(store.state.configs[0].item_id, "6319f7baa8ce530569ed16b9");
+    // The new auto columns must survive the same reopen as every other field.
+    assert!(store.state.configs[0].auto_price);
+    assert_eq!(store.state.configs[0].auto_price_discount_pct, 33.5);
+    assert_eq!(store.state.configs[0].auto_price_cap, Some(0.08));
     assert_eq!(store.state.settings.mode, Mode::Off);
     assert_eq!(store.state.settings.total_price_markup_pct, 7.5);
     let _ = std::fs::remove_dir_all(&dir);

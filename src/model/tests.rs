@@ -71,6 +71,9 @@ fn target_uses_camel_case_and_skips_absent_optionals() {
         min_acceptable_qty: 1,
         allow_partial_order: true,
         active: true,
+        auto_price: false,
+        auto_price_discount_pct: 40.0,
+        auto_price_cap: None,
         created_at: None,
         updated_at: None,
     };
@@ -79,4 +82,39 @@ fn target_uses_camel_case_and_skips_absent_optionals() {
     assert_eq!(json["targetPrice"], 0.1);
     assert!(json.get("rarityColor").is_none());
     assert!(json.get("createdAt").is_none());
+}
+
+#[test]
+fn auto_price_fields_round_trip_in_camel_case() {
+    let target = Target {
+        item_id: "abc123".into(),
+        label: "Hashboard".into(),
+        item_type: "miner".into(),
+        rarity_color: None,
+        target_price: 0.1,
+        desired_qty: 10,
+        high_stock_threshold: 20,
+        min_acceptable_qty: 1,
+        allow_partial_order: true,
+        active: true,
+        auto_price: true,
+        auto_price_discount_pct: 33.5,
+        auto_price_cap: Some(0.08),
+        created_at: None,
+        updated_at: None,
+    };
+    let json = serde_json::to_value(&target).unwrap();
+    assert_eq!(json["autoPrice"], true);
+    assert_eq!(json["autoPriceDiscountPct"], 33.5);
+    assert_eq!(json["autoPriceCap"], 0.08);
+
+    let decoded: Target = serde_json::from_value(serde_json::json!({
+        "itemId": "abc123", "label": "Hashboard", "itemType": "miner",
+        "targetPrice": 0.1, "desiredQty": 10, "highStockThreshold": 20,
+        "minAcceptableQty": 1
+    }))
+    .unwrap();
+    assert!(!decoded.auto_price, "an old row must decode with auto off");
+    assert_eq!(decoded.auto_price_discount_pct, 40.0);
+    assert_eq!(decoded.auto_price_cap, None);
 }

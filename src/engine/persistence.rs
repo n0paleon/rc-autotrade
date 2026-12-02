@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::autoprice::LevelTracker;
 use crate::constants::{
     MARKET_SNAPSHOT_THROTTLE_MS, PRICE_BUCKET_MS, PRICE_HISTORY_LIMIT,
     PRICE_POINT_WRITE_INTERVAL_MS,
@@ -43,6 +44,7 @@ impl Engine {
         if band_changed || now - persisted_at >= MARKET_SNAPSHOT_THROTTLE_MS {
             let snapshot = {
                 let runtime = self.runtime_for(&config.item_id, config.desired_qty);
+                let auto = runtime.auto;
                 MarketSnapshot {
                     item_id: config.item_id.clone(),
                     last_price: runtime.last_price,
@@ -51,6 +53,8 @@ impl Engine {
                     allowed_price_max: runtime.allowed_price_max,
                     allowed_at: runtime.allowed_at,
                     item_type: runtime.item_type.clone(),
+                    auto_level: auto.map(|tracker| tracker.level()),
+                    auto_level_at: auto.and_then(|tracker| tracker.last_at()),
                     seen_at: runtime.seen_at.unwrap_or(now),
                 }
             };
@@ -233,6 +237,18 @@ impl Engine {
                 }
             }
 
+            // Resume the tracked level from the snapshot so a restart does not
+            // fall back to the stored target for the first bucket. A database
+            // that predates auto price simply has no level and bootstraps from
+            // the newest stored close instead.
+            if config.auto_price && runtime.auto.is_none() {
+                let seed = snapshot
+                    .auto_level
+                    .filter(|level| level.is_finite() && *level > 0.0)
+                    .or_else(|| runtime.history.last().map(|point| point.p));
+                runtime.auto = seed.and_then(LevelTracker::bootstrap);
+            }
+
             let runtime = self.runtime_for(&config.item_id, desired_qty);
             Self::compute_trend(&config, runtime, now, true);
             restored += 1;
@@ -274,6 +290,8 @@ impl Engine {
                     allowed_price_max: runtime.allowed_price_max,
                     allowed_at: runtime.allowed_at,
                     item_type: runtime.item_type.clone(),
+                    auto_level: runtime.auto.map(|tracker| tracker.level()),
+                    auto_level_at: runtime.auto.and_then(|tracker| tracker.last_at()),
                     seen_at,
                 })
             })

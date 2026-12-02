@@ -107,8 +107,10 @@ impl Store {
                 "INSERT INTO targets
                  (item_id, label, item_type, rarity_color, target_price, desired_qty,
                   high_stock_threshold, min_acceptable_qty, allow_partial_order, active,
+                  auto_price, auto_price_discount_pct, auto_price_cap,
                   created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                         ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(item_id) DO UPDATE SET
                    label = excluded.label,
                    item_type = excluded.item_type,
@@ -119,6 +121,9 @@ impl Store {
                    min_acceptable_qty = excluded.min_acceptable_qty,
                    allow_partial_order = excluded.allow_partial_order,
                    active = excluded.active,
+                   auto_price = excluded.auto_price,
+                   auto_price_discount_pct = excluded.auto_price_discount_pct,
+                   auto_price_cap = excluded.auto_price_cap,
                    updated_at = excluded.updated_at",
                 params![
                     config.item_id,
@@ -131,6 +136,9 @@ impl Store {
                     config.min_acceptable_qty,
                     config.allow_partial_order as i64,
                     config.active as i64,
+                    config.auto_price as i64,
+                    config.auto_price_discount_pct,
+                    config.auto_price_cap,
                     config.created_at,
                     config.updated_at
                 ],
@@ -262,8 +270,10 @@ impl Store {
             "INSERT INTO targets
              (item_id, label, item_type, rarity_color, target_price, desired_qty,
               high_stock_threshold, min_acceptable_qty, allow_partial_order, active,
+              auto_price, auto_price_discount_pct, auto_price_cap,
               created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                     ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(item_id) DO UPDATE SET
                label = excluded.label,
                item_type = excluded.item_type,
@@ -274,6 +284,9 @@ impl Store {
                min_acceptable_qty = excluded.min_acceptable_qty,
                allow_partial_order = excluded.allow_partial_order,
                active = excluded.active,
+               auto_price = excluded.auto_price,
+               auto_price_discount_pct = excluded.auto_price_discount_pct,
+               auto_price_cap = excluded.auto_price_cap,
                updated_at = excluded.updated_at",
             params![
                 config.item_id,
@@ -286,6 +299,9 @@ impl Store {
                 config.min_acceptable_qty,
                 config.allow_partial_order as i64,
                 config.active as i64,
+                config.auto_price as i64,
+                config.auto_price_discount_pct,
+                config.auto_price_cap,
                 config.created_at,
                 config.updated_at
             ],

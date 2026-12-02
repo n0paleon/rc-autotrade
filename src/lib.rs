@@ -4,6 +4,7 @@
 //! `examples/` benchmarks can drive the same code the binary runs.
 
 pub mod api;
+pub mod autoprice;
 pub mod backup;
 pub mod benchmark;
 pub mod blocking;

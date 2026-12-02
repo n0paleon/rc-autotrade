@@ -20,6 +20,47 @@ fn accepts_a_normal_target() {
     assert_eq!(target.item_type, "mutation_component");
     assert!(target.allow_partial_order);
     assert!(target.active);
+    // Auto price is opt-in: a target that does not ask for it keeps the typed
+    // ceiling and the default discount ready for later.
+    assert!(!target.auto_price);
+    assert_eq!(target.auto_price_discount_pct, 40.0);
+    assert_eq!(target.auto_price_cap, None);
+}
+
+#[test]
+fn accepts_auto_price_fields_and_keeps_the_stored_ceiling_as_fallback() {
+    let mut payload = valid_target();
+    payload["autoPrice"] = json!(true);
+    payload["autoPriceDiscountPct"] = json!(33.5);
+    payload["autoPriceCap"] = json!(0.08);
+    let target = validate_target(&payload, &[], None).unwrap();
+    assert!(target.auto_price);
+    assert_eq!(target.auto_price_discount_pct, 33.5);
+    assert_eq!(target.auto_price_cap, Some(0.08));
+    assert_eq!(target.target_price, 0.1, "the fallback stays untouched");
+
+    // An explicit null clears a previously configured cap.
+    payload["autoPriceCap"] = Value::Null;
+    let cleared = validate_target(&payload, &[], None).unwrap();
+    assert_eq!(cleared.auto_price_cap, None);
+}
+
+#[test]
+fn rejects_an_out_of_range_auto_discount_or_cap() {
+    let mut too_high = valid_target();
+    too_high["autoPriceDiscountPct"] = json!(95);
+    let errors = validate_target(&too_high, &[], None).unwrap_err();
+    assert!(errors.contains_key("autoPriceDiscountPct"), "{errors:?}");
+
+    let mut too_many_decimals = valid_target();
+    too_many_decimals["autoPriceDiscountPct"] = json!(33.555);
+    let errors = validate_target(&too_many_decimals, &[], None).unwrap_err();
+    assert!(errors.contains_key("autoPriceDiscountPct"), "{errors:?}");
+
+    let mut negative = valid_target();
+    negative["autoPriceCap"] = json!(-1);
+    let errors = validate_target(&negative, &[], None).unwrap_err();
+    assert!(errors.contains_key("autoPriceCap"), "{errors:?}");
 }
 
 #[test]

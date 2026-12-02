@@ -15,6 +15,10 @@ impl super::Engine {
         now: i64,
         force: bool,
     ) -> Option<TrendSignal> {
+        // The trend stays an advisory model of the market around the stored
+        // ceiling. It is deliberately not rebased on the auto level: its cache
+        // and its state hysteresis are keyed on one stable price, and the buy
+        // decision never reads it.
         let target_price = config.target_price;
         if !force
             && runtime.trend.is_some()

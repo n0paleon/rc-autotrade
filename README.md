@@ -161,6 +161,9 @@ Example target:
 | `itemType` | No | Item lookup and purchase payload |
 | `rarityColor` | No | Card accent color |
 | `targetPrice` | Yes | Per-unit price ceiling |
+| `autoPrice` | Yes | Derives the ceiling from the tracked market level |
+| `autoPriceDiscountPct` | Yes | How far below that level the auto ceiling sits |
+| `autoPriceCap` | Yes | Absolute ceiling auto price may never exceed |
 | `desiredQty` | Yes | Base quantity per order |
 | `highStockThreshold` | Yes | Doubles the base quantity |
 | `minAcceptableQty` | Yes | Minimum stock for a partial buy |
@@ -222,8 +225,65 @@ Required. The maximum price per unit, not per order. It must be greater than 0, 
 - When the listing is below the ceiling, the engine pays the listing price, not `targetPrice`.
 - The total for one order is `unitPrice x qty`. It can reach `2 x desiredQty` units when high-stock mode is active.
 - `targetPrice` is not a budget or a balance check. The worker does not verify the RLT balance before sending an order.
-- Profit is recorded as `(targetPrice - buyPrice) x qty`.
+- Profit is recorded as `(ceiling - buyPrice) x qty`, where the ceiling is the effective one (see auto target price); a non-auto target's effective ceiling is this `targetPrice`.
 - The `allowedPriceMin` and `allowedPriceMax` band from Rollercoin is shown on the card and in the Deploy/Edit form, together with the live best ask, but never used as a buy condition.
+
+#### Auto target price
+
+Optional. When `autoPrice` is `true` the worker ignores the fixed ceiling for
+decisions and derives it from the market level it tracks:
+
+```text
+ceiling = level x (1 - autoPriceDiscountPct / 100)
+ceiling = min(ceiling, autoPriceCap)        when a cap is configured
+```
+
+`targetPrice` stays required and keeps its role as the **fallback**: it is used
+until the first level exists (a fresh target, or a restart that has no stored
+level yet), and it is what the worker would use again the moment auto price is
+turned off. That also means the form still validates `targetPrice` while auto
+price is enabled.
+
+- `autoPriceDiscountPct` is the discount below the tracked level, 0 to 90, at
+  most 2 decimals. `0` buys at the level itself; `40` buys at 60 % of it.
+- `autoPriceCap` is optional. A positive price (at most 6 decimals) that the
+  derived ceiling may never exceed, so a market spike cannot lift the ceiling
+  without bound. An explicit `null` clears it. A non-positive cap is rejected.
+- The tracked level is an exponential moving average (time constant 20 s) of a
+  **15 s duration-weighted median** of the best ask, with a 5 s dwell guard.
+  The gain is `1 - exp(-dt / tau)`, so one constant covers both a component
+  that moves several times a second and a miner quoted once a minute.
+- A settled print at or under the current ceiling is a buy signal, never a
+  level observation: that is exactly the accident the target exists to catch
+  (a listing at roughly half the market level). The level only follows a price
+  below the ceiling after it survives `AUTO_PRICE_REGIME_MS` (60 s) while the
+  engine is able to act, which is how a genuine crash reprices the target.
+- The frame being decided is always compared against the ceiling computed
+  **before** that frame's observation, so one tick can never both trigger a
+  buy and reprice the ceiling that triggered it.
+- The level is persisted in the market snapshot and restored on boot; the
+  tracker state is process-local otherwise.
+- The derived ceiling is what the loot log records as the order's
+  `targetPrice`, and it drives the `effectiveTargetPrice` runtime field and the
+  `targetPrice` market tick, while `baseTargetPrice` carries the stored fallback.
+
+Example:
+
+```json
+{
+  "itemId": "6571aa39ca8bfef34adcd9e9",
+  "targetPrice": 0.1,
+  "autoPrice": true,
+  "autoPriceDiscountPct": 40,
+  "autoPriceCap": 0.25,
+  "desiredQty": 10,
+  "highStockThreshold": 20,
+  "minAcceptableQty": 1
+}
+```
+
+With a tracked level of 0.20 RLT the ceiling is 0.12 RLT; the cap only starts
+binding once the level rises above 0.4167 RLT.
 
 #### `desiredQty`
 
@@ -350,6 +410,7 @@ A fresh database is created in `shadow`. The first live order requires a deliber
 - While `off`, the scan log and the `hot` flag still report the decision the engine *would* have made (`price-above-target`, `stock-below-minimum`, and so on). They never fake the reason as `paused`.
 - Arming `live` from `off` is refused: the transition has to pass through `shadow` first. `POST /api/control` accepts `off`, `shadow`, and `live`; the header button stops live trading and resumes into `shadow`.
 - A backup never stores the trading mode. Restoring a portable `.json` backup — or downloading/restoring a `.db` snapshot — always lands the worker in `shadow`, even when the file was written by an armed worker or hand-edited to say `live`. Use the runtime panel to arm the new worker deliberately.
+- Auto target settings are part of the portable target row (`autoPrice`, `autoPriceDiscountPct`, `autoPriceCap`), so a restore keeps the rule. The tracked level itself is runtime state stored in the market snapshot; a fresh worker starts from its newest stored close.
 - `dryRun` and `paused` are still accepted as input aliases and are still echoed as read-only mirrors, so an older deck, script, or backup keeps working. `mode` always wins when both are present.
 
 ### Worked example

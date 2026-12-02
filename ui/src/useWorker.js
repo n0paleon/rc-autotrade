@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WorkerClient, ApiError } from "./lib/client.js";
+import { mergeAutoRuntime } from "./lib/auto-price.js";
 import {
   mergeHistory,
   formatInt,
@@ -467,40 +468,47 @@ export function useWorker({ notify }) {
           const rawLow = Number(data.rawLow);
           const rawHigh = Number(data.rawHigh);
           const plotted = Number.isFinite(close) ? close : data.price;
-          updateConfig(data.itemId, (runtime) => ({
-            ...runtime,
-            itemId: data.itemId,
-            label: data.label,
-            lastPrice: data.price,
-            lastStock: data.stock,
-            // `stock` is what upstream reported; `effectiveStock` is what the
-            // engine was allowed to order against. They differ for ~1.5 s after
-            // an order, while a frame that may predate our purchase is
-            // distrusted.
-            effectiveStock: Number.isFinite(data.effectiveStock)
-              ? data.effectiveStock
-              : runtime.effectiveStock,
-            reconciling: Boolean(data.reconciling),
-            lastSeenAt: data.at,
-            itemType: data.itemType,
-            allowedPriceMin: Number.isFinite(data.allowedPriceMin)
-              ? data.allowedPriceMin
-              : runtime.allowedPriceMin,
-            allowedPriceMax: Number.isFinite(data.allowedPriceMax)
-              ? data.allowedPriceMax
-              : runtime.allowedPriceMax,
-            allowedAt: data.allowedAt ?? runtime.allowedAt,
-            trend: data.trend ?? runtime.trend,
-            history: mergeHistory(
-              runtime.history,
-              plotted,
-              bucket,
-              low,
-              high,
-              rawLow,
-              rawHigh
-            )
-          }));
+          updateConfig(data.itemId, (runtime) => {
+            const next = {
+              ...runtime,
+              itemId: data.itemId,
+              label: data.label,
+              lastPrice: data.price,
+              lastStock: data.stock,
+              // `stock` is what upstream reported; `effectiveStock` is what the
+              // engine was allowed to order against. They differ for ~1.5 s after
+              // an order, while a frame that may predate our purchase is
+              // distrusted.
+              effectiveStock: Number.isFinite(data.effectiveStock)
+                ? data.effectiveStock
+                : runtime.effectiveStock,
+              reconciling: Boolean(data.reconciling),
+              lastSeenAt: data.at,
+              itemType: data.itemType,
+              allowedPriceMin: Number.isFinite(data.allowedPriceMin)
+                ? data.allowedPriceMin
+                : runtime.allowedPriceMin,
+              allowedPriceMax: Number.isFinite(data.allowedPriceMax)
+                ? data.allowedPriceMax
+                : runtime.allowedPriceMax,
+              allowedAt: data.allowedAt ?? runtime.allowedAt,
+              trend: data.trend ?? runtime.trend,
+              history: mergeHistory(
+                runtime.history,
+                plotted,
+                bucket,
+                low,
+                high,
+                rawLow,
+                rawHigh
+              )
+            };
+            // Auto-price readouts travel with the same frame but are optional:
+            // `mergeAutoRuntime` keeps the previous value when a worker without
+            // the feature omits a field, and preserves explicit nulls (unknown
+            // level/ceiling) instead of reviving a stale number.
+            return mergeAutoRuntime(next, data);
+          });
           break;
         }
         case "price": {

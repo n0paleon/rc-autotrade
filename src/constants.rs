@@ -42,6 +42,22 @@ pub const PRICE_HISTORY_LIMIT: usize = 1440;
 /// Raw 1-minute price points are kept this long before the prune job drops them.
 pub const PRICE_RETENTION_DAYS: i64 = 14;
 
+/// Raw per-frame best-ask ticks are kept this long.
+///
+/// The minute series cannot answer questions about intra-minute timing (how
+/// long a bait listing survived, how far apart frames really are), so a short
+/// window of full-resolution ticks is captured to replay the auto-price and
+/// dwell logic offline. The whole target fleet produces only ~30k rows/day.
+pub const TICK_RETENTION_DAYS: i64 = 7;
+
+/// How often captured ticks are written to SQLite.
+pub const TICK_FLUSH_INTERVAL_MS: u64 = 2_000;
+
+/// Bound on the in-memory tick buffer. The flush task runs every two seconds and
+/// the fleet emits a few ticks per second at most, so this only guards against a
+/// stuck writer; dropping silently would corrupt a replay, so overflow is logged.
+pub const TICK_BUFFER_MAX: usize = 20_000;
+
 /// One retention sweep deletes at most this much stored time per statement.
 ///
 /// The table is `WITHOUT ROWID` and SQLite has no `DELETE ... LIMIT`, so a
@@ -114,6 +130,39 @@ pub const PRICE_BUCKET_MS: i64 = 60_000;
 /// one-unit bait order, so a print that disappears again inside this window
 /// never reaches the stored series or the live line.
 pub const PRICE_SETTLE_DWELL_MS: i64 = 3_000;
+
+/// Width of one auto-price observation bucket.
+///
+/// Much shorter than the chart's minute: the level tracker has to follow a
+/// market that moves every few seconds, while the duration-weighted median
+/// inside the bucket still rejects a one-frame bait listing.
+pub const AUTO_PRICE_BUCKET_MS: i64 = 15_000;
+
+/// A print must hold this long before the auto-price bucket median accepts it.
+///
+/// Longer than [`PRICE_SETTLE_DWELL_MS`] because here it guards money, not the
+/// chart: a repricing that treats a 3 s wick as the new level would move the
+/// ceiling under the ask. Production order round trips sit around 4 s at p99.
+pub const AUTO_PRICE_SETTLE_DWELL_MS: i64 = 5_000;
+
+/// EMA time constant of the tracked level.
+///
+/// The gain is `1 - exp(-dt / tau)`, so a dense feed is smoothed and a sparse
+/// feed (dt >> tau) jumps straight to the new level. One constant therefore
+/// covers both a component that moves every second and a miner quoted once a
+/// minute, without a per-item tuning knob.
+pub const AUTO_PRICE_TAU_MS: i64 = 20_000;
+
+/// How long a price under the current ceiling must survive before it is
+/// accepted as a regime change (a real crash) rather than a passing accident.
+///
+/// The engine normally buys any listing at or under its ceiling, so a cheap
+/// price that survives this long either means the engine could not act (backoff,
+/// rate limit, no stock) or that the market really did move.
+pub const AUTO_PRICE_REGIME_MS: i64 = 60_000;
+
+/// Default discount below the tracked level when a target enables auto price.
+pub const AUTO_PRICE_DEFAULT_DISCOUNT_PCT: f64 = 40.0;
 
 /// The sampler writes one close per minute from each target's last live frame,
 /// so an item that simply did not move reads as flat instead of missing.
@@ -243,6 +292,12 @@ impl Limits {
     pub const MARKUP_MIN: f64 = 0.0;
     pub const MARKUP_MAX: f64 = 100.0;
     pub const MARKUP_DECIMALS: f64 = 2.0;
+    /// Auto-price discount below the tracked level. 0 buys at the level itself;
+    /// 90 leaves a tenth of it. The range is closed at both ends so a typo can
+    /// never put the ceiling at (or under) zero.
+    pub const AUTO_DISCOUNT_MIN: f64 = 0.0;
+    pub const AUTO_DISCOUNT_MAX: f64 = 90.0;
+    pub const AUTO_DISCOUNT_DECIMALS: f64 = 2.0;
     pub const LABEL_MAX: usize = 48;
     pub const CONFIGS_MAX: usize = 100;
     pub const BODY_BYTES: usize = 256 * 1024;

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{default_item_type, default_true};
+use super::{default_auto_discount, default_item_type, default_true};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +20,19 @@ pub struct Target {
     pub allow_partial_order: bool,
     #[serde(default = "default_true")]
     pub active: bool,
+    /// Derive the order ceiling from the tracked market level instead of using
+    /// [`Self::target_price`] directly. Off by default: a worker that has never
+    /// tuned a discount must keep behaving exactly as before.
+    #[serde(default)]
+    pub auto_price: bool,
+    /// How far below the tracked level the auto ceiling sits, in percent.
+    #[serde(default = "default_auto_discount")]
+    pub auto_price_discount_pct: f64,
+    /// Optional absolute ceiling that auto price may never exceed. `None` means
+    /// the level alone decides, so a rising market is followed without a manual
+    /// edit.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub auto_price_cap: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub created_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]

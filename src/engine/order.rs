@@ -23,6 +23,11 @@ impl Engine {
         config: &Target,
         label: &str,
         item_type: &str,
+        // The ceiling this order was actually decided against. For an auto-price
+        // target this is the derived value, not the stored fallback; the intent
+        // records it so the loot log and the profit calculation agree with the
+        // decision that produced the order.
+        target_price: f64,
         qty: i64,
         doubled: bool,
         price_raw: f64,
@@ -139,7 +144,7 @@ impl Engine {
             total_count_at_trigger,
             unit_price_raw: price_raw,
             unit_price,
-            target_price: config.target_price,
+            target_price,
             notional,
             total_price_markup_pct,
             total_price_raw,

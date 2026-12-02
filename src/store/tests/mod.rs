@@ -10,6 +10,7 @@ mod activity;
 mod history;
 mod market;
 mod state;
+mod ticks;
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -36,6 +37,9 @@ fn target(item_id: &str) -> Target {
         min_acceptable_qty: 1,
         allow_partial_order: true,
         active: true,
+        auto_price: false,
+        auto_price_discount_pct: 40.0,
+        auto_price_cap: None,
         created_at: None,
         updated_at: None,
     }

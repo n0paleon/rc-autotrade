@@ -19,7 +19,8 @@ pub(crate) fn load_market_snapshots(conn: &Connection) -> Result<Vec<MarketSnaps
     let mut statement = conn
         .prepare(
             "SELECT item_id, last_price, last_stock, allowed_price_min, allowed_price_max,
-                    allowed_at, item_type, seen_at FROM market_snapshot",
+                    allowed_at, item_type, auto_level, auto_level_at, seen_at
+             FROM market_snapshot",
         )
         .map_err(|e| format!("could not read market snapshots: {e}"))?;
     let rows = statement.query_map([], |row| {
@@ -31,7 +32,9 @@ pub(crate) fn load_market_snapshots(conn: &Connection) -> Result<Vec<MarketSnaps
             allowed_price_max: row.get(4)?,
             allowed_at: row.get(5)?,
             item_type: row.get(6)?,
-            seen_at: row.get(7)?,
+            auto_level: row.get(7)?,
+            auto_level_at: row.get(8)?,
+            seen_at: row.get(9)?,
         })
     });
     let rows = rows.map_err(|e| format!("could not read market snapshots: {e}"))?;
@@ -137,8 +140,8 @@ impl Store {
             .prepare_cached(
                 "INSERT INTO market_snapshot
                  (item_id, last_price, last_stock, allowed_price_min, allowed_price_max,
-                  allowed_at, item_type, seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                  allowed_at, item_type, auto_level, auto_level_at, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(item_id) DO UPDATE SET
                    last_price = excluded.last_price,
                    last_stock = excluded.last_stock,
@@ -146,6 +149,8 @@ impl Store {
                    allowed_price_max = excluded.allowed_price_max,
                    allowed_at = excluded.allowed_at,
                    item_type = excluded.item_type,
+                   auto_level = excluded.auto_level,
+                   auto_level_at = excluded.auto_level_at,
                    seen_at = excluded.seen_at",
             )
             .map_err(|e| format!("could not cache market snapshot statement: {e}"))?;
@@ -158,6 +163,8 @@ impl Store {
                 snapshot.allowed_price_max,
                 snapshot.allowed_at,
                 snapshot.item_type,
+                snapshot.auto_level,
+                snapshot.auto_level_at,
                 snapshot.seen_at
             ])
             .map(|_| ())
@@ -173,8 +180,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO market_snapshot
                  (item_id, last_price, last_stock, allowed_price_min, allowed_price_max,
-                  allowed_at, item_type, seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                  allowed_at, item_type, auto_level, auto_level_at, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(item_id) DO UPDATE SET
                    last_price = excluded.last_price,
                    last_stock = excluded.last_stock,
@@ -182,6 +189,8 @@ impl Store {
                    allowed_price_max = excluded.allowed_price_max,
                    allowed_at = excluded.allowed_at,
                    item_type = excluded.item_type,
+                   auto_level = excluded.auto_level,
+                   auto_level_at = excluded.auto_level_at,
                    seen_at = excluded.seen_at",
                 params![
                     snapshot.item_id,
@@ -191,6 +200,8 @@ impl Store {
                     snapshot.allowed_price_max,
                     snapshot.allowed_at,
                     snapshot.item_type,
+                    snapshot.auto_level,
+                    snapshot.auto_level_at,
                     snapshot.seen_at
                 ],
             )

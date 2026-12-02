@@ -239,6 +239,58 @@ pub fn validate_target(
         .unwrap_or(true);
     let active = input.get("active").and_then(Value::as_bool).unwrap_or(true);
 
+    // Auto price. The discount is validated even when the mode is off so a
+    // parked target keeps a usable value for the moment it is switched on; the
+    // cap is optional and an explicit null clears it.
+    let auto_price = input
+        .get("autoPrice")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let auto_price_discount_pct = match input.get("autoPriceDiscountPct") {
+        None => crate::constants::AUTO_PRICE_DEFAULT_DISCOUNT_PCT,
+        Some(raw) => {
+            let scale = 10_f64.powf(Limits::AUTO_DISCOUNT_DECIMALS);
+            match to_number(raw) {
+                Some(value)
+                    if (Limits::AUTO_DISCOUNT_MIN..=Limits::AUTO_DISCOUNT_MAX).contains(&value)
+                        && (value * scale - (value * scale).round()).abs() < 1e-9 =>
+                {
+                    value
+                }
+                _ => {
+                    merge_error(
+                        &mut errors,
+                        "autoPriceDiscountPct",
+                        format!(
+                            "Auto price discount must be between {} and {} % with at most {} decimals.",
+                            Limits::AUTO_DISCOUNT_MIN,
+                            Limits::AUTO_DISCOUNT_MAX,
+                            Limits::AUTO_DISCOUNT_DECIMALS
+                        ),
+                    );
+                    crate::constants::AUTO_PRICE_DEFAULT_DISCOUNT_PCT
+                }
+            }
+        }
+    };
+    let mut auto_price_cap = None;
+    if let Some(raw_cap) = input.get("autoPriceCap").filter(|value| !value.is_null()) {
+        match to_number(raw_cap) {
+            Some(cap)
+                if cap > 0.0
+                    && cap <= Limits::TARGET_PRICE_MAX
+                    && (cap * 1e6 - (cap * 1e6).round()).abs() < 1e-6 =>
+            {
+                auto_price_cap = Some(round_price(cap));
+            }
+            _ => merge_error(
+                &mut errors,
+                "autoPriceCap",
+                "Auto price cap must be greater than 0 RLT with at most 6 decimal places.",
+            ),
+        }
+    }
+
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -255,6 +307,9 @@ pub fn validate_target(
         min_acceptable_qty: min_qty.expect("checked above").trunc() as i64,
         allow_partial_order,
         active,
+        auto_price,
+        auto_price_discount_pct,
+        auto_price_cap,
         created_at: None,
         updated_at: None,
     })

@@ -9,6 +9,7 @@ mod orders;
 mod settings;
 mod stats;
 mod target;
+mod tick;
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ pub use orders::{OrderEntry, Product, ProductView, ReportTotals, ReportView};
 pub use settings::Settings;
 pub use stats::{Session, Stats};
 pub use target::{Mode, Target};
+pub use tick::PriceTick;
 
 fn default_item_type() -> String {
     "mutation_component".to_string()
@@ -28,4 +30,8 @@ fn default_item_type() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_auto_discount() -> f64 {
+    crate::constants::AUTO_PRICE_DEFAULT_DISCOUNT_PCT
 }

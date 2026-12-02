@@ -36,6 +36,8 @@ fn stores_market_snapshots_and_price_points() {
             allowed_price_max: Some(0.9),
             allowed_at: Some(now_ms()),
             item_type: Some("miner".into()),
+            auto_level: None,
+            auto_level_at: None,
             seen_at: now_ms(),
         })
         .unwrap();

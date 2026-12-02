@@ -55,7 +55,23 @@ pub struct MarketTick {
     pub effective_stock: i64,
     /// True while a booked fill has not been confirmed by a fresher frame.
     pub reconciling: bool,
+    /// Ceiling the decision path used for this frame. With auto price on this is
+    /// the derived value; otherwise it equals `base_target_price`.
     pub target_price: f64,
+    /// Alias of [`Self::target_price`] under the name the deck's auto-price
+    /// runtime field uses. Both are the ceiling this frame was decided against;
+    /// the duplicate keeps the socket tick and the `/api/state` runtime block
+    /// telling the deck the same story with the same field name.
+    pub effective_target_price: f64,
+    /// The stored fallback the operator typed.
+    pub base_target_price: f64,
+    pub auto_price: bool,
+    pub auto_price_discount_pct: f64,
+    pub auto_price_cap: Option<f64>,
+    /// Tracked market level, when auto price has one.
+    pub auto_level: Option<f64>,
+    /// True while a cheap print waits out the reprice regime window.
+    pub auto_pending: bool,
     pub desired_qty: i64,
     pub allowed_price_min: Option<f64>,
     pub allowed_price_max: Option<f64>,

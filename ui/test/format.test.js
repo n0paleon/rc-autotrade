@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   applyTotalPriceMarkup,
+  effectiveTargetPrice,
   formatBytes,
   formatPercent,
   formatPreciseMs,
@@ -73,6 +74,58 @@ test("runtimeHot compares the market price against the saved target", () => {
   assert.equal(runtimeHot({ ...config, runtime: { ...config.runtime, lastPrice: 0.11 } }), false);
   assert.equal(runtimeHot({ ...config, active: false }), false);
   assert.equal(runtimeHot({ ...config, runtime: { ...config.runtime, lastStock: 0 } }), false);
+});
+
+test("effectiveTargetPrice prefers the worker's auto ceiling and falls back", () => {
+  const config = {
+    itemId: "x",
+    targetPrice: 0.1,
+    runtime: { effectiveTargetPrice: 0.06, baseTargetPrice: 0.1, autoPrice: true }
+  };
+  assert.equal(effectiveTargetPrice(config), 0.06);
+
+  // Until a level is known the runtime is null; the stored target is the
+  // fallback the worker itself uses.
+  assert.equal(
+    effectiveTargetPrice({ targetPrice: 0.1, runtime: { effectiveTargetPrice: null } }),
+    0.1
+  );
+  assert.equal(effectiveTargetPrice({ targetPrice: 0.1 }), 0.1);
+  assert.equal(effectiveTargetPrice({ targetPrice: "0.25" }), 0.25);
+
+  // A zero/negative runtime value is not a usable ceiling either.
+  assert.equal(
+    effectiveTargetPrice({ targetPrice: 0.1, runtime: { effectiveTargetPrice: 0 } }),
+    0.1
+  );
+  assert.equal(
+    effectiveTargetPrice({ targetPrice: 0.1, runtime: { effectiveTargetPrice: -1 } }),
+    0.1
+  );
+  assert.ok(Number.isNaN(effectiveTargetPrice({ runtime: {} })));
+  assert.ok(Number.isNaN(effectiveTargetPrice(null)));
+});
+
+test("runtimeHot follows the effective auto target", () => {
+  const config = {
+    itemId: "x",
+    active: true,
+    targetPrice: 0.1,
+    minAcceptableQty: 1,
+    runtime: { lastPrice: 0.08, lastStock: 5, effectiveTargetPrice: 0.05 }
+  };
+  // The market sits above the derived ceiling even though it is below the
+  // stored target: the engine would not buy, so the card must not read hot.
+  assert.equal(runtimeHot(config), false);
+  assert.equal(
+    runtimeHot({ ...config, runtime: { ...config.runtime, effectiveTargetPrice: 0.09 } }),
+    true
+  );
+  // Unknown ceiling falls back to the stored target.
+  assert.equal(
+    runtimeHot({ ...config, runtime: { ...config.runtime, effectiveTargetPrice: null } }),
+    true
+  );
 });
 
 test("runtimeHot follows the stock the worker may actually order", () => {

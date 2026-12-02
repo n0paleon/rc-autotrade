@@ -35,11 +35,16 @@ fn target_json(target: &Target) -> Value {
         "minAcceptableQty": target.min_acceptable_qty,
         "allowPartialOrder": target.allow_partial_order,
         "active": target.active,
+        "autoPrice": target.auto_price,
+        "autoPriceDiscountPct": target.auto_price_discount_pct,
         "createdAt": target.created_at,
         "updatedAt": target.updated_at,
     });
     if let Some(color) = &target.rarity_color {
         value["rarityColor"] = json!(color);
+    }
+    if let Some(cap) = target.auto_price_cap {
+        value["autoPriceCap"] = json!(cap);
     }
     value
 }

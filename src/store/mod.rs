@@ -31,6 +31,7 @@ mod settings;
 mod state;
 mod stats;
 mod targets;
+mod ticks;
 mod tokens;
 
 #[cfg(test)]

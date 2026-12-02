@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::clock::now_ms;
 use crate::constants::{
     EVENT_FLUSH_INTERVAL_MS, ITEM_EVENT_FLUSH_INTERVAL_MS, PRICE_SAMPLE_INTERVAL_MS,
+    TICK_FLUSH_INTERVAL_MS, TICK_RETENTION_DAYS,
 };
 use crate::engine::MarketTick;
 use crate::feed::FeedHandle;
@@ -56,6 +57,7 @@ pub struct Worker {
     stats_task: JoinHandle<()>,
     event_task: JoinHandle<()>,
     item_event_task: JoinHandle<()>,
+    tick_task: JoinHandle<()>,
     market_task: JoinHandle<()>,
     keepalive_task: Option<JoinHandle<()>>,
     system_tasks: Vec<JoinHandle<()>>,
@@ -288,6 +290,21 @@ impl Worker {
                     Err(error) => maintenance_state.logger.warn("store", error),
                 }
 
+                // Captured replay ticks follow the same maintenance cadence.
+                // The table holds ~30k rows/day for the whole fleet, so one
+                // statement is cheap and cannot stall the frame path.
+                let ticks = crate::blocking::run(|| {
+                    let store = lock(&maintenance_state.store);
+                    store.prune_price_ticks(now - TICK_RETENTION_DAYS * 86_400_000)
+                });
+                match ticks {
+                    Ok(0) => {}
+                    Ok(removed) => maintenance_state
+                        .logger
+                        .info("store", format!("pruned {removed} old tick row(s)")),
+                    Err(error) => maintenance_state.logger.warn("store", error),
+                }
+
                 // Fresh databases are created with `auto_vacuum=INCREMENTAL`;
                 // hand back whatever the sweep just freed. Bounded to a fixed
                 // page count so the reclaim is never a long write transaction.
@@ -362,6 +379,43 @@ impl Worker {
             }
         });
 
+        // Captured replay ticks sit in the engine until this task drains them,
+        // so one frame produces no SQLite work. Two seconds bounds what a crash
+        // can lose without making the write path chatty.
+        let tick_state = state.clone();
+        let tick_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(TICK_FLUSH_INTERVAL_MS));
+            interval.tick().await; // the first tick is immediate
+            let mut last_warn = 0i64;
+            loop {
+                interval.tick().await;
+                let ticks = {
+                    let mut engine = lock(&tick_state.engine);
+                    engine.take_ticks()
+                };
+                if ticks.is_empty() {
+                    continue;
+                }
+                let written = {
+                    let store = lock(&tick_state.store);
+                    store.append_price_ticks(&ticks)
+                };
+                if let Err(error) = written {
+                    let now = now_ms();
+                    if now.saturating_sub(last_warn) >= 60_000 {
+                        last_warn = now;
+                        tick_state.logger.warn(
+                            "ticks",
+                            format!(
+                                "could not persist {} captured tick(s): {error}",
+                                ticks.len()
+                            ),
+                        );
+                    }
+                }
+            }
+        });
+
         let stats_state = state.clone();
         let stats_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(HEALTH_TICK_MS));
@@ -385,6 +439,7 @@ impl Worker {
             stats_task,
             event_task,
             item_event_task,
+            tick_task,
             market_task,
             keepalive_task,
             system_tasks,
@@ -428,6 +483,7 @@ impl Worker {
         self.stats_task.abort();
         self.event_task.abort();
         self.item_event_task.abort();
+        self.tick_task.abort();
         self.market_task.abort();
     }
 }

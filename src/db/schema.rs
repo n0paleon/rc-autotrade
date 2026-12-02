@@ -52,6 +52,13 @@ CREATE TABLE IF NOT EXISTS targets (
   min_acceptable_qty   INTEGER NOT NULL,
   allow_partial_order  INTEGER NOT NULL DEFAULT 1,
   active               INTEGER NOT NULL DEFAULT 1,
+  -- Added after schema v8: derive the ceiling from the tracked market level.
+  -- The column names are deliberately not `auto_target*`; a pre-v8 build drops
+  -- those on every open (see the migration below) and would erase a target's
+  -- setting on every boot.
+  auto_price              INTEGER NOT NULL DEFAULT 0,
+  auto_price_discount_pct REAL NOT NULL DEFAULT 40,
+  auto_price_cap          REAL,
   created_at           INTEGER,
   updated_at           INTEGER
 );
@@ -122,6 +129,9 @@ CREATE TABLE IF NOT EXISTS market_snapshot (
   allowed_price_max REAL,
   allowed_at        INTEGER,
   item_type         TEXT,
+  -- Last auto-price level tracked before shutdown.
+  auto_level        REAL,
+  auto_level_at     INTEGER,
   seen_at           INTEGER NOT NULL
 );
 
@@ -142,6 +152,29 @@ CREATE TABLE IF NOT EXISTS price_points (
 -- Retention deletes by time alone, which the (item_id, bucket_at) primary key
 -- cannot serve: without this index every prune scans the whole table.
 CREATE INDEX IF NOT EXISTS price_points_bucket_at ON price_points (bucket_at);
+
+-- Raw per-frame best-ask ticks for offline replay. Additive: older builds that
+-- know schema v8 simply ignore the table, so `user_version` stays put. The
+-- minute series above is what the deck and the planner use; this table exists
+-- only to answer sub-minute questions (accident lifetime, real frame gaps) that
+-- a one-minute row cannot. Retention is short (see TICK_RETENTION_DAYS).
+CREATE TABLE IF NOT EXISTS price_ticks (
+  item_id    TEXT NOT NULL,
+  at         INTEGER NOT NULL,
+  price      REAL NOT NULL,
+  stock      INTEGER NOT NULL,
+  total_count INTEGER,
+  healthy    INTEGER NOT NULL,
+  base_target REAL NOT NULL,
+  auto_price INTEGER NOT NULL,
+  discount_pct REAL NOT NULL,
+  auto_cap   REAL,
+  PRIMARY KEY (item_id, at)
+) WITHOUT ROWID;
+
+-- Retention deletes by time alone, which the (item_id, at) primary key cannot
+-- serve; without this index every prune scans the table.
+CREATE INDEX IF NOT EXISTS price_ticks_at ON price_ticks (at);
 
 -- Market-frame activity, one row per 5-minute bucket. Additive: older builds
 -- that know schema v7 simply ignore the table, so `user_version` stays put.
@@ -320,6 +353,23 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(&format!("ALTER TABLE targets DROP COLUMN {column}"))?;
         }
     }
+
+    // Auto price (the current feature, distinct from the removed v3 columns:
+    // it tracks a market level instead of the marketplace floor). Existing
+    // databases start with it off, so an upgrade never changes a ceiling.
+    add_column_if_missing(conn, "targets", "auto_price", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(
+        conn,
+        "targets",
+        "auto_price_discount_pct",
+        "REAL NOT NULL DEFAULT 40",
+    )?;
+    add_column_if_missing(conn, "targets", "auto_price_cap", "REAL")?;
+
+    // The tracked level survives a restart in the market snapshot, so boot
+    // resumes the same ceiling instead of waiting for a fresh bucket.
+    add_column_if_missing(conn, "market_snapshot", "auto_level", "REAL")?;
+    add_column_if_missing(conn, "market_snapshot", "auto_level_at", "INTEGER")?;
 
     // The item monitor rotates its name-resolution batch by attempt count, so a
     // few unnameable ids cannot starve the rest of the table. A database created
