@@ -72,6 +72,15 @@ pub struct MarketTick {
     pub auto_level: Option<f64>,
     /// True while a cheap print waits out the reprice regime window.
     pub auto_pending: bool,
+    /// Lowest market level this target may still buy at, when configured.
+    pub min_market_price: Option<f64>,
+    /// Tracked market level the floor guard compared (auto level, else the
+    /// minute close).
+    pub market_level: Option<f64>,
+    /// The level reached the lowest allowed price (`level <= floor`).
+    pub at_market_floor: bool,
+    /// The level is under the floor, so all new buys are stopped.
+    pub below_market_floor: bool,
     pub desired_qty: i64,
     pub allowed_price_min: Option<f64>,
     pub allowed_price_max: Option<f64>,

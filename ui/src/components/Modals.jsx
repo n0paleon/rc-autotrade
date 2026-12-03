@@ -12,10 +12,14 @@ import {
 import {
   applyTotalPriceMarkup,
   fixedPrice,
+  marketFloorState,
+  minMarketPriceFormValue,
+  minMarketPricePayload,
   normalizeItemId,
   relTime,
   shortId,
-  trimPrice
+  trimPrice,
+  validateMinMarketPrice
 } from "../lib/format.js";
 import { tabKeyDown, useNow } from "../lib/hooks.js";
 import { isQuoteFresh, quoteFor } from "../lib/quote.js";
@@ -70,6 +74,10 @@ function validateTargetLocally(target) {
   if (!Number.isFinite(target.targetPrice) || target.targetPrice <= 0) {
     errors.targetPrice = "Enter a price greater than 0.";
   }
+  // The market floor is optional; empty means no guard. When present it must be
+  // a positive 6-decimal RLT price, exactly like the server's validator.
+  const minFloorError = validateMinMarketPrice(target.minMarketPrice);
+  if (minFloorError) errors.minMarketPrice = minFloorError;
   if (!Number.isInteger(target.desiredQty) || target.desiredQty < 1) {
     errors.desiredQty = "Enter a whole number of at least 1.";
   }
@@ -114,6 +122,10 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
   const [itemId, setItemId] = useState(config?.itemId || prefill?.itemId || "");
   const [itemType, setItemType] = useState(config?.itemType || prefill?.itemType || "mutation_component");
   const [targetPrice, setTargetPrice] = useState(initialField(config, prefill, "targetPrice"));
+  // Optional market-floor guard: empty means "no floor", the null default.
+  const [minMarketPrice, setMinMarketPrice] = useState(() =>
+    minMarketPriceFormValue(config ?? prefill)
+  );
   const [desiredQty, setDesiredQty] = useState(initialField(config, prefill, "desiredQty"));
   const [highStockThreshold, setHighStockThreshold] = useState(
     initialField(config, prefill, "highStockThreshold")
@@ -163,6 +175,37 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
   const liveQuote = quoteFor(worker?.quotes, lookupId);
   const quoteLive = isQuoteFresh(liveQuote, now);
   const runtime = config?.runtime || {};
+  // The modal keeps the config object it opened with, while every market frame
+  // replaces the runtime object in the snapshot. Read the newest runtime for
+  // the floor hint so it follows the live tracked level instead of freezing at
+  // the moment the form opened.
+  const floorRuntime = useMemo(() => {
+    const fallback = config?.runtime || {};
+    const itemKey = String(config?.itemId || "").toLowerCase();
+    if (!itemKey) return fallback;
+    const fresh = worker?.snapshot?.configs?.find(
+      (entry) => String(entry?.itemId || "").toLowerCase() === itemKey
+    );
+    return fresh?.runtime || fallback;
+  }, [config, worker?.snapshot?.configs]);
+  // Market-floor live hint: the typed value overrides the saved policy, and the
+  // runtime echo is suppressed because an emptied field means "no floor". The
+  // level itself is the worker's tracked level, the same number the guard uses.
+  const typedFloor = minMarketPricePayload(minMarketPrice);
+  const floorState = marketFloorState({
+    minMarketPrice: typedFloor,
+    runtime: { marketLevel: floorRuntime.marketLevel, minMarketPrice: null }
+  });
+  const floorHint =
+    floorState.level === null
+      ? ""
+      : floorState.min === null
+        ? `level ${trimPrice(floorState.level)} · no floor`
+        : floorState.belowFloor
+          ? `level ${trimPrice(floorState.level)} · below floor`
+          : floorState.atFloor
+            ? `level ${trimPrice(floorState.level)} · floor reached`
+            : `level ${trimPrice(floorState.level)} · ${trimPrice(floorState.distancePct)}% above floor`;
 
   const lookup = useCallback(async () => {
     const raw = itemId.trim();
@@ -308,6 +351,9 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
       itemId: itemId.trim(),
       itemType: itemType || "mutation_component",
       targetPrice: Number(targetPrice),
+      // Keep the raw field string until validation has run: an empty floor is
+      // "no floor", not 0.
+      minMarketPrice,
       desiredQty: Number(desiredQty),
       highStockThreshold: Number(highStockThreshold),
       minAcceptableQty: Number(minAcceptableQty),
@@ -337,7 +383,9 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
     const payload = {
       ...target,
       autoPriceDiscountPct: autoPriceDiscountPctValue,
-      autoPriceCap: Number.isFinite(rawCap) && rawCap > 0 ? rawCap : null
+      autoPriceCap: Number.isFinite(rawCap) && rawCap > 0 ? rawCap : null,
+      // `null` clears the guard; the input's empty string is not a wire value.
+      minMarketPrice: minMarketPricePayload(minMarketPrice)
     };
 
     setBusy(true);
@@ -532,6 +580,32 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
             />
             <small>Never pay more than this per item. The engine buys only listings at or below it.</small>
             <FieldError id="target-price-error" message={errors.targetPrice} />
+          </label>
+          <label className="field">
+            <span>Min market price (RLT)</span>
+            <input
+              className={`input${errors.minMarketPrice ? " border-danger/60" : ""}`}
+              name="minMarketPrice"
+              value={minMarketPrice}
+              onChange={(event) => setMinMarketPrice(event.target.value)}
+              type="number"
+              inputMode="decimal"
+              step="0.000001"
+              min="0.000001"
+              placeholder="No floor"
+              aria-invalid={Boolean(errors.minMarketPrice)}
+              aria-describedby={errors.minMarketPrice ? "target-floor-error" : undefined}
+            />
+            <small>Stop buying when the tracked market level falls below this. Leave empty for no floor.</small>
+            {floorHint ? (
+              <small
+                className={`font-mono tabular-nums ${floorState.atFloor ? "text-warn" : "text-faint"}`}
+                title="Live tracked market level the floor guard compares against. New buys stop when the level falls below the floor."
+              >
+                {floorHint}
+              </small>
+            ) : null}
+            <FieldError id="target-floor-error" message={errors.minMarketPrice} />
           </label>
           <label className="field">
             <span>Desired qty</span>

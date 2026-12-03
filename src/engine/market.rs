@@ -285,6 +285,18 @@ impl Engine {
         };
         let auto_price = self.auto_price_for_frame(&config, now, best.unit_price, healthy);
         let effective_target = auto_price.ceiling;
+        // The floor guard compares a *robust* level, never the raw best ask that
+        // selected the ladder rung: a bait listing under the ceiling must not
+        // read as the market crashing through the operator's floor. Auto targets
+        // use the tracked EMA level; manual ones use the stored minute close the
+        // chart already plots.
+        let market_level = auto_price.level.unwrap_or(close);
+        let at_market_floor = config
+            .min_market_price
+            .is_some_and(|floor| floor > 0.0 && market_level <= floor);
+        let below_market_floor = config
+            .min_market_price
+            .is_some_and(|floor| floor > 0.0 && market_level < floor);
 
         // Replay capture: one row per handled frame, including the config of
         // that moment. It stays off the hot path (an in-memory push) and the
@@ -332,6 +344,7 @@ impl Engine {
         let plan = plan_order(
             config.plan_input(),
             best.unit_price,
+            Some(market_level),
             effective_stock as f64,
             blocked,
             Some(effective_target),
@@ -345,6 +358,7 @@ impl Engine {
             plan_order(
                 config.plan_input(),
                 best.unit_price,
+                Some(market_level),
                 effective_stock as f64,
                 false,
                 Some(effective_target),
@@ -415,6 +429,10 @@ impl Engine {
                 auto_price_cap: config.auto_price_cap,
                 auto_level: auto_price.level,
                 auto_pending: auto_price.pending,
+                min_market_price: config.min_market_price,
+                market_level: Some(market_level),
+                at_market_floor,
+                below_market_floor,
                 desired_qty,
                 allowed_price_min: allowed_min,
                 allowed_price_max: allowed_max,
@@ -443,6 +461,7 @@ impl Engine {
             now,
             effective_target,
             auto_price.level,
+            market_level,
         );
 
         if !hot {
@@ -488,6 +507,7 @@ impl Engine {
         now: i64,
         target: f64,
         auto_level: Option<f64>,
+        market_level: f64,
     ) {
         let current = ScanState::new(price, stock);
         let runtime = self.runtime_for(&config.item_id, config.desired_qty);
@@ -514,17 +534,30 @@ impl Engine {
                 config.auto_price_discount_pct
             )
         });
+        // A configured market floor earns its own suffix, and crossing it is
+        // the one line an operator must be able to find in the log later.
+        let floor = match config.min_market_price.filter(|floor| *floor > 0.0) {
+            Some(floor) if market_level < floor => {
+                format!(" [BELOW MARKET FLOOR {floor:.6}, level {market_level:.6}]")
+            }
+            Some(floor) => format!(" [floor {floor:.6}, level {market_level:.6}]"),
+            None => String::new(),
+        };
         let message = if plan.action == Action::Buy {
-            format!("{label} {price:.6} RLT ×{stock}{delta} — IN RANGE (target {target:.6}){auto}")
+            format!(
+                "{label} {price:.6} RLT ×{stock}{delta} — IN RANGE (target {target:.6}){auto}{floor}"
+            )
         } else if price <= target {
             // `plan.reason` is the real reason: callers pass the observed plan
             // (evaluated even while off), never the gated one.
             format!(
-                "{label} {price:.6} RLT ×{stock}{delta} — IN RANGE, waiting ({}){auto}",
+                "{label} {price:.6} RLT ×{stock}{delta} — IN RANGE, waiting ({}){auto}{floor}",
                 plan.reason.unwrap_or("unknown")
             )
         } else {
-            format!("{label} {price:.6} RLT ×{stock}{delta} — above target {target:.6}{auto}")
+            format!(
+                "{label} {price:.6} RLT ×{stock}{delta} — above target {target:.6}{auto}{floor}"
+            )
         };
         self.logger.info("scan", message);
     }

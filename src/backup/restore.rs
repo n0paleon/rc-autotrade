@@ -181,10 +181,10 @@ pub fn restore_backup_with_snapshot(
             "INSERT INTO targets
              (item_id, label, item_type, rarity_color, target_price, desired_qty,
               high_stock_threshold, min_acceptable_qty, allow_partial_order, active,
-              auto_price, auto_price_discount_pct, auto_price_cap,
+              auto_price, auto_price_discount_pct, auto_price_cap, min_market_price,
               created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                     ?11, ?12, ?13, ?14, ?15)",
+                     ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 target.item_id,
                 target.label,
@@ -199,6 +199,7 @@ pub fn restore_backup_with_snapshot(
                 target.auto_price as i64,
                 target.auto_price_discount_pct,
                 target.auto_price_cap,
+                target.min_market_price,
                 target.created_at,
                 target.updated_at
             ],

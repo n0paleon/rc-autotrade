@@ -290,6 +290,26 @@ pub fn validate_target(
             ),
         }
     }
+    // The market floor is a target-level guard, independent of auto price: it
+    // is valid (and useful) for a manual target too, so it lives outside the
+    // auto block.
+    let mut min_market_price = None;
+    if let Some(raw_floor) = input.get("minMarketPrice").filter(|value| !value.is_null()) {
+        match to_number(raw_floor) {
+            Some(floor)
+                if floor > 0.0
+                    && floor <= Limits::TARGET_PRICE_MAX
+                    && (floor * 1e6 - (floor * 1e6).round()).abs() < 1e-6 =>
+            {
+                min_market_price = Some(round_price(floor));
+            }
+            _ => merge_error(
+                &mut errors,
+                "minMarketPrice",
+                "Minimum market price must be greater than 0 RLT with at most 6 decimal places.",
+            ),
+        }
+    }
 
     if !errors.is_empty() {
         return Err(errors);
@@ -310,6 +330,7 @@ pub fn validate_target(
         auto_price,
         auto_price_discount_pct,
         auto_price_cap,
+        min_market_price,
         created_at: None,
         updated_at: None,
     })

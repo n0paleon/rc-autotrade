@@ -171,6 +171,7 @@ async fn feed_to_fill_round_trip() {
             auto_price: false,
             auto_price_discount_pct: 40.0,
             auto_price_cap: None,
+            min_market_price: None,
             created_at: None,
             updated_at: None,
         },
@@ -586,6 +587,7 @@ async fn the_control_snapshot_caps_each_price_series() {
             auto_price: false,
             auto_price_discount_pct: 40.0,
             auto_price_cap: None,
+            min_market_price: None,
             created_at: Some(now),
             updated_at: Some(now),
         }])

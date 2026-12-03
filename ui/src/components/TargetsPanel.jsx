@@ -19,6 +19,7 @@ import {
   itemTypeOf,
   ITEM_TYPE_ORDER,
   lastText,
+  marketFloorState,
   marketplaceUrl,
   relTime,
   runtimeEffectiveStock,
@@ -27,6 +28,7 @@ import {
   shortId,
   stateLabel,
   successStats,
+  targetAtMarketFloor,
   trimPrice
 } from "../lib/format.js";
 import { percentText, profitClass } from "../lib/report.js";
@@ -67,6 +69,28 @@ function AutoPriceTag({ discountPct, pending }) {
           <b className="text-warn">REPRICE?</b>
         </span>
       ) : null}
+    </span>
+  );
+}
+
+/**
+ * Market-floor warning for the card target block: the worker pauses new buys
+ * because the tracked level reached (or broke) the operator's minimum price.
+ * Reuses the `tag` vocabulary of the auto-price chips so it stays readable at
+ * phone density; the tooltip carries the reason.
+ */
+function FloorTag({ below, level, min }) {
+  // A runtime with the boolean but no numbers (unlikely, but the guards are
+  // independent fields) still needs a reason rather than a fake "—" floor.
+  const title =
+    min === null || level === null
+      ? "Buying is paused because the tracked market level reached the minimum price allowed for this target."
+      : below
+        ? `Market level ${trimPrice(level)} is below the ${trimPrice(min)} RLT floor — new buys are paused.`
+        : `Market level ${trimPrice(level)} reached the ${trimPrice(min)} RLT floor — buying stops below it.`;
+  return (
+    <span className={`tag ${below ? "text-danger" : "text-warn"}`} title={title}>
+      {below ? "BELOW FLOOR" : "FLOOR"}
     </span>
   );
 }
@@ -141,6 +165,12 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
       : autoDiscount;
   const autoLevel = Number.isFinite(runtime.autoLevel) ? runtime.autoLevel : null;
   const autoPending = autoOn && Boolean(runtime.autoPending);
+  // Optional market-floor guard. The worker echoes the policy and the tracked
+  // level with every frame; `targetAtMarketFloor` is the same helper the status
+  // filter and chip count use, so the badge cannot disagree with them.
+  const floor = marketFloorState(config);
+  const atFloor = targetAtMarketFloor(config);
+  const belowFloor = atFloor && runtime.belowMarketFloor === true;
 
   const marketPrice = Number.isFinite(runtime.lastPrice) ? runtime.lastPrice : null;
   const previousMarketPrice = useRef(marketPrice);
@@ -258,14 +288,23 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
             <p className="mt-0.5 font-mono text-[15px] font-bold leading-none tabular-nums text-gold">
               {fixedPrice(effectiveTarget)}
             </p>
-            {autoOn ? (
+            {autoOn || atFloor ? (
               <div className="mt-1 flex flex-wrap items-center gap-1">
-                <AutoPriceTag discountPct={autoDiscountPct} pending={autoPending} />
+                {autoOn ? <AutoPriceTag discountPct={autoDiscountPct} pending={autoPending} /> : null}
+                {atFloor ? <FloorTag below={belowFloor} level={floor.level} min={floor.min} /> : null}
               </div>
             ) : null}
             {autoOn && autoLevel !== null ? (
               <p className="mt-0.5 truncate font-mono text-[10px] uppercase tracking-[0.04em] text-faint">
                 LEVEL {trimPrice(autoLevel)}
+              </p>
+            ) : null}
+            {floor.min !== null ? (
+              <p
+                className={`mt-0.5 truncate font-mono text-[10px] uppercase tracking-[0.04em] ${atFloor ? "text-warn" : "text-faint"}`}
+                title="Minimum market level allowed before the worker pauses new buys."
+              >
+                MIN {trimPrice(floor.min)}
               </p>
             ) : null}
           </div>
@@ -344,8 +383,11 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
         >
           <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="label">Target</span>
-            {autoOn ? (
-              <AutoPriceTag discountPct={autoDiscountPct} pending={autoPending} />
+            {autoOn || atFloor ? (
+              <span className="flex flex-wrap items-center gap-1">
+                {autoOn ? <AutoPriceTag discountPct={autoDiscountPct} pending={autoPending} /> : null}
+                {atFloor ? <FloorTag below={belowFloor} level={floor.level} min={floor.min} /> : null}
+              </span>
             ) : null}
           </div>
           <div className="mt-0.5 flex items-baseline gap-1">
@@ -354,19 +396,34 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
             </strong>
             <span className="font-mono text-[12px] text-faint">RLT</span>
           </div>
-          {autoOn ? (
+          {autoOn || floor.min !== null ? (
             <div className="mt-1 flex flex-wrap items-baseline gap-x-2 font-mono text-[11px] uppercase tracking-[0.06em] text-faint">
-              <span>
-                LEVEL{" "}
-                {autoLevel !== null ? (
-                  <b className="text-info">{trimPrice(autoLevel)}</b>
-                ) : (
-                  <b className="text-ink-dim">—</b>
-                )}
-              </span>
-              <span>
-                BASE <b className="text-ink-dim">{trimPrice(targetPrice)}</b>
-              </span>
+              {autoOn ? (
+                <span>
+                  LEVEL{" "}
+                  {autoLevel !== null ? (
+                    <b className="text-info">{trimPrice(autoLevel)}</b>
+                  ) : (
+                    <b className="text-ink-dim">—</b>
+                  )}
+                </span>
+              ) : null}
+              {autoOn ? (
+                <span>
+                  BASE <b className="text-ink-dim">{trimPrice(targetPrice)}</b>
+                </span>
+              ) : null}
+              {floor.min !== null ? (
+                <span
+                  title={
+                    atFloor
+                      ? "Tracked market level reached this minimum — the worker pauses new buys."
+                      : "Minimum market level allowed before the worker pauses new buys."
+                  }
+                >
+                  MIN <b className={atFloor ? "text-warn" : "text-ink-dim"}>{trimPrice(floor.min)}</b>
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -504,7 +561,13 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
   const visible = filtered.slice(0, limit);
   const hidden = filtered.length - visible.length;
   const statusWord =
-    statusFilter === "active" ? "active " : statusFilter === "inactive" ? "inactive " : "";
+    statusFilter === "active"
+      ? "active "
+      : statusFilter === "inactive"
+        ? "inactive "
+        : statusFilter === "floor"
+          ? "at-floor "
+          : "";
   // Empty states name the filter that emptied the list, so "no matches" never
   // leaves the operator guessing whether the fleet is empty or just filtered.
   const statusOnly = !hasQuery && typeFilter === "all";
@@ -513,7 +576,9 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
       ? "No active targets"
       : statusOnly && statusFilter === "inactive"
         ? "No inactive targets"
-        : "No matches";
+        : statusOnly && statusFilter === "floor"
+          ? "No targets at floor"
+          : "No matches";
   const emptyNote = hasQuery
     ? `Nothing matches “${search}”. Try another label or item ID.`
     : typeFilter !== "all"
@@ -522,7 +587,9 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
         ? "Every target is parked — arm one with its toggle to put it back to work."
         : statusFilter === "inactive"
           ? "Every target is armed — flip a card's toggle to park it here."
-          : "No targets match the current filters.";
+          : statusFilter === "floor"
+            ? "No target has reached its minimum market price — every tracked level is still above its floor."
+            : "No targets match the current filters.";
 
 
   return (
@@ -638,6 +705,16 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
               onClick={() => onStatusFilter(statusFilter === "inactive" ? "all" : "inactive")}
             >
               inactive <span className="tabular-nums opacity-60">{formatInt(statusCounts.inactive)}</span>
+            </button>
+            <button
+              className="type-filter"
+              data-status="floor"
+              type="button"
+              title="Targets whose tracked market level reached their minimum price: buying stops below it"
+              aria-pressed={statusFilter === "floor"}
+              onClick={() => onStatusFilter(statusFilter === "floor" ? "all" : "floor")}
+            >
+              at floor <span className="tabular-nums opacity-60">{formatInt(statusCounts.floor)}</span>
             </button>
           </div>
           <div className="type-filter-row flex flex-nowrap items-center gap-1.5 border-b-2 border-line px-4 py-2.5 sm:flex-wrap" role="group" aria-label="Filter targets by item type">

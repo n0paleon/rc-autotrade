@@ -90,6 +90,7 @@ async fn auto_price_fields_survive_the_http_round_trip() {
             "autoPrice": true,
             "autoPriceDiscountPct": 35.5,
             "autoPriceCap": 0.25,
+            "minMarketPrice": 0.05,
             "desiredQty": 10,
             "highStockThreshold": 20,
             "minAcceptableQty": 1
@@ -103,11 +104,13 @@ async fn auto_price_fields_survive_the_http_round_trip() {
     assert_eq!(config["autoPrice"], true);
     assert_eq!(config["autoPriceDiscountPct"], 35.5);
     assert_eq!(config["autoPriceCap"], 0.25);
+    assert_eq!(config["minMarketPrice"], 0.05);
     // Before a live level exists the worker serves the stored fallback as the
     // effective ceiling, not a guessed one.
     assert_eq!(config["runtime"]["effectiveTargetPrice"], 0.1);
     assert_eq!(config["runtime"]["baseTargetPrice"], 0.1);
     assert!(config["runtime"]["autoLevel"].is_null());
+    assert_eq!(config["runtime"]["minMarketPrice"], 0.05);
 
     // Out-of-range auto fields are rejected like any other field error.
     let response = client

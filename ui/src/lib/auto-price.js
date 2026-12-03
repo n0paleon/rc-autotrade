@@ -9,6 +9,8 @@
  * resulting `effectiveTargetPrice` with every market frame.
  */
 
+import { decimalPlaces } from "./format.js";
+
 /** Defaults mirrored from the server-side target model. */
 export const AUTO_PRICE_DEFAULT_DISCOUNT_PCT = 40;
 export const AUTO_PRICE_DISCOUNT_MIN = 0;
@@ -67,20 +69,6 @@ export function autoPreviewTarget(level, discountPct, cap = null) {
   const ceiling = toNumber(cap);
   if (ceiling !== null && ceiling > 0) return Math.min(target, ceiling);
   return target;
-}
-
-/**
- * Decimal places in a price string. Trailing zeros do not count (`1.500000`
- * is one decimal), and exponent notation is expanded first (`1e-3` is three
- * decimals, not an error).
- */
-function decimalPlaces(text) {
-  const lower = String(text).trim().toLowerCase();
-  const [mantissa, exponentText] = lower.split("e");
-  const exponent = exponentText === undefined ? 0 : Number(exponentText);
-  if (!Number.isFinite(exponent)) return 7;
-  const fraction = (mantissa.split(".")[1] || "").replace(/0+$/, "");
-  return Math.max(0, fraction.length - exponent);
 }
 
 /**

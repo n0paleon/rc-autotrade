@@ -53,6 +53,9 @@ pub struct PlanInput {
     pub high_stock_threshold: i64,
     pub min_acceptable_qty: i64,
     pub allow_partial_order: bool,
+    /// Lowest tracked market level the target may still buy at. `None` disables
+    /// the guard, which keeps a target that has never tuned it byte-identical.
+    pub min_market_price: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -103,6 +106,9 @@ impl Plan {
 pub fn plan_order(
     input: PlanInput,
     unit_price: f64,
+    // Tracked market level used by the `min_market_price` guard. `None` when
+    // the caller has no level yet; the guard is then simply not evaluated.
+    market_price: Option<f64>,
     available: f64,
     plan_blocked: bool,
     target_price_override: Option<f64>,
@@ -112,6 +118,17 @@ pub fn plan_order(
     }
     if !input.active {
         return Plan::skip("inactive");
+    }
+    // A market that has fallen under the operator's floor stops opening new
+    // orders even when an accident sits under the ceiling: buying into a
+    // falling market is exactly what this guard exists to prevent.
+    if let (Some(floor), Some(level)) = (input.min_market_price, market_price)
+        && floor.is_finite()
+        && floor > 0.0
+        && level.is_finite()
+        && level < floor
+    {
+        return Plan::skip("below-market-floor");
     }
     if !unit_price.is_finite() || unit_price <= 0.0 {
         return Plan::skip("invalid-price");
@@ -165,12 +182,13 @@ mod tests {
             high_stock_threshold: 20,
             min_acceptable_qty: 1,
             allow_partial_order: true,
+            min_market_price: None,
         }
     }
 
     #[test]
     fn buys_when_price_is_at_or_below_target() {
-        let plan = plan_order(input(), 0.09, 10.0, false, None);
+        let plan = plan_order(input(), 0.09, None, 10.0, false, None);
         assert!(plan.is_buy());
         assert_eq!(plan.qty, Some(10));
         assert_eq!(plan.notional, Some(0.9));
@@ -179,14 +197,14 @@ mod tests {
 
     #[test]
     fn doubles_when_stock_reaches_the_high_threshold() {
-        let plan = plan_order(input(), 0.09, 25.0, false, None);
+        let plan = plan_order(input(), 0.09, None, 25.0, false, None);
         assert_eq!(plan.qty, Some(20));
         assert_eq!(plan.doubled, Some(true));
     }
 
     #[test]
     fn takes_partial_stock_when_allowed() {
-        let plan = plan_order(input(), 0.09, 4.0, false, None);
+        let plan = plan_order(input(), 0.09, None, 4.0, false, None);
         assert_eq!(plan.qty, Some(4));
         assert_eq!(plan.doubled, Some(false));
     }
@@ -195,28 +213,40 @@ mod tests {
     fn refuses_partial_stock_below_the_minimum() {
         let mut args = input();
         args.min_acceptable_qty = 5;
-        let plan = plan_order(args, 0.09, 4.0, false, None);
+        let plan = plan_order(args, 0.09, None, 4.0, false, None);
         assert_eq!(plan.reason, Some("stock-below-minimum"));
     }
 
     #[test]
     fn stops_above_the_target_ceiling() {
-        let plan = plan_order(input(), 0.11, 10.0, false, None);
+        let plan = plan_order(input(), 0.11, None, 10.0, false, None);
         assert_eq!(plan.reason, Some("price-above-target"));
     }
 
     #[test]
     fn paused_and_inactive_win_over_everything_else() {
         assert_eq!(
-            plan_order(input(), 0.09, 10.0, true, None).reason,
+            plan_order(input(), 0.09, None, 10.0, true, None).reason,
             Some("paused")
         );
         let mut off = input();
         off.active = false;
         assert_eq!(
-            plan_order(off, 0.09, 10.0, false, None).reason,
+            plan_order(off, 0.09, None, 10.0, false, None).reason,
             Some("inactive")
         );
+    }
+
+    #[test]
+    fn a_market_under_the_floor_stops_every_buy() {
+        let mut args = input();
+        args.min_market_price = Some(0.005);
+        // At the floor the target may still trade; only below it the guard trips.
+        assert!(plan_order(args, 0.09, Some(0.005), 10.0, false, None).is_buy());
+        let stopped = plan_order(args, 0.09, Some(0.0049), 10.0, false, None);
+        assert_eq!(stopped.reason, Some("below-market-floor"));
+        // No known level yet cannot be judged: the guard simply does not apply.
+        assert!(plan_order(args, 0.09, None, 10.0, false, None).is_buy());
     }
 
     #[test]

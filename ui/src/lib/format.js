@@ -20,6 +20,22 @@ export function trimPrice(value) {
   return trimFmt.format(number);
 }
 
+/**
+ * Decimal places in a price string. Trailing zeros do not count (`1.500000`
+ * is one decimal), and exponent notation is expanded first (`1e-3` is three
+ * decimals, not an error). Shared by the target form's numeric validation so
+ * the auto-price and market-floor fields agree on what "at most 6 decimals"
+ * means.
+ */
+export function decimalPlaces(text) {
+  const lower = String(text).trim().toLowerCase();
+  const [mantissa, exponentText] = lower.split("e");
+  const exponent = exponentText === undefined ? 0 : Number(exponentText);
+  if (!Number.isFinite(exponent)) return 7;
+  const fraction = (mantissa.split(".")[1] || "").replace(/0+$/, "");
+  return Math.max(0, fraction.length - exponent);
+}
+
 export function formatRlt(value) {
   const number = Number(value);
   return Number.isFinite(number) ? number.toFixed(6) : "0.000000";
@@ -220,6 +236,128 @@ export function runtimeEffectiveStock(config) {
   const floor = Number(runtime.reconcile?.floor);
   return Number.isFinite(floor) ? floor : null;
 }
+
+/* ── market floor ─────────────────────────────────────────────────── */
+
+/**
+ * A positive finite number from a wire/form value, or `null` for anything that
+ * cannot be a market price. The worker rejects a floor <= 0, so the deck treats
+ * such a value as "no floor" instead of rendering a guard that never matches.
+ */
+function positivePrice(value) {
+  if (value === null || value === undefined) return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : null;
+}
+
+/** A finite number from a runtime readout, or `null` while unknown. */
+function finiteReadout(value) {
+  if (value === null || value === undefined) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+/**
+ * The optional market-floor guard as the deck renders it.
+ *
+ * `minMarketPrice` is target policy and lives on the config; the runtime echoes
+ * it with every market frame. The config copy is read first because an
+ * optimistic save updates it before the worker's next frame arrives. The level
+ * is the worker's tracked market level (the auto-price EMA for auto targets,
+ * the minute close otherwise) and stays `null` until a frame arrives, so the
+ * derived flags stay false rather than inventing a floor state. `distancePct`
+ * is how far the level sits above (+) or below (−) the floor.
+ */
+export function marketFloorState(config) {
+  const runtime = config?.runtime || {};
+  const min = positivePrice(config?.minMarketPrice) ?? positivePrice(runtime.minMarketPrice);
+  const level = finiteReadout(runtime.marketLevel);
+  const atFloor = min !== null && level !== null && level <= min;
+  const belowFloor = min !== null && level !== null && level < min;
+  return {
+    min,
+    level,
+    atFloor,
+    belowFloor,
+    distancePct: min !== null && level !== null ? ((level - min) / min) * 100 : null
+  };
+}
+
+/**
+ * True when a target has hit its market floor: the worker's own boolean when
+ * present, or a comparison of the tracked level against the configured floor
+ * for a runtime that predates the flags. The status filter, the chip count and
+ * the card all read this, so "at floor" means exactly one thing on the deck.
+ */
+export function targetAtMarketFloor(config) {
+  const runtime = config?.runtime || {};
+  // An explicit boolean wins: the worker's guard decides whether buying is
+  // paused, and a floor saved optimistically may not have reached it yet.
+  if (typeof runtime.atMarketFloor === "boolean") return runtime.atMarketFloor;
+  return marketFloorState(config).atFloor;
+}
+
+/**
+ * Folds the market-floor readouts of one market frame into a target runtime.
+ *
+ * A worker from before the guard omits these fields; an absent field must keep
+ * the previous value instead of blanking the card. Explicit `null` is
+ * meaningful (`minMarketPrice`/`marketLevel` unknown) and `false` is a real
+ * boolean, so both are preserved instead of being filtered out.
+ */
+export function mergeMarketFloorRuntime(runtime, data) {
+  const next = { ...(runtime || {}) };
+  if (!data) return next;
+
+  for (const key of ["atMarketFloor", "belowMarketFloor"]) {
+    if (typeof data[key] === "boolean") next[key] = data[key];
+  }
+  for (const key of ["minMarketPrice", "marketLevel"]) {
+    if (data[key] === null) next[key] = null;
+    else if (typeof data[key] === "number" && Number.isFinite(data[key])) next[key] = data[key];
+  }
+  return next;
+}
+
+/**
+ * Initial value of the optional "Min market price" input: empty string for the
+ * `null` default, so a target saved before the guard existed opens like a fresh
+ * deploy instead of rendering "null".
+ */
+export function minMarketPriceFormValue(config) {
+  const value = config?.minMarketPrice;
+  return value === null || value === undefined ? "" : String(value);
+}
+
+/**
+ * Wire value for the optional floor: `null` clears it, otherwise the typed
+ * positive price. Callers validate the field first (`validateMinMarketPrice`);
+ * this helper never invents a floor from a value it cannot parse.
+ */
+export function minMarketPricePayload(value) {
+  const text = String(value ?? "").trim();
+  if (text === "") return null;
+  const number = Number(text);
+  return Number.isFinite(number) && number > 0 ? number : null;
+}
+
+/**
+ * Field-level validation for the optional floor, mirroring the server rule:
+ * empty means "no floor", otherwise a finite RLT price > 0 with at most six
+ * decimals. Returns the error message (or `null` when valid) so the form can
+ * merge it into its field-keyed error map.
+ */
+export function validateMinMarketPrice(value) {
+  const text = String(value ?? "").trim();
+  if (text === "") return null;
+  const number = Number(text);
+  if (!Number.isFinite(number) || number <= 0) {
+    return "Enter a positive market price, or leave it empty.";
+  }
+  if (decimalPlaces(text) > 6) return "Use at most 6 decimals.";
+  return null;
+}
+
 export function cardState(config) {
   if (!config.active) return "off";
   const runtime = config.runtime || {};

@@ -44,6 +44,7 @@ fn target(item_id: &str) -> Target {
         auto_price: false,
         auto_price_discount_pct: 40.0,
         auto_price_cap: None,
+        min_market_price: None,
         created_at: None,
         updated_at: None,
     }
@@ -66,6 +67,7 @@ fn round_trips_a_backup_into_a_fresh_store() {
     on_target.auto_price = true;
     on_target.auto_price_discount_pct = 33.5;
     on_target.auto_price_cap = Some(0.08);
+    on_target.min_market_price = Some(0.05);
     source.upsert_config(on_target, None);
     source.flush().unwrap();
     let mut entry = crate::store::make_entry(
@@ -140,6 +142,7 @@ fn round_trips_a_backup_into_a_fresh_store() {
     assert!(destination.state.configs[0].auto_price);
     assert_eq!(destination.state.configs[0].auto_price_discount_pct, 33.5);
     assert_eq!(destination.state.configs[0].auto_price_cap, Some(0.08));
+    assert_eq!(destination.state.configs[0].min_market_price, Some(0.05));
     assert!(destination.has_order("order-1"));
     assert_eq!(
         destination.state.session.access_token,

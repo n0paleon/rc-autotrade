@@ -46,6 +46,9 @@ fn target_json(target: &Target) -> Value {
     if let Some(cap) = target.auto_price_cap {
         value["autoPriceCap"] = json!(cap);
     }
+    if let Some(floor) = target.min_market_price {
+        value["minMarketPrice"] = json!(floor);
+    }
     value
 }
 

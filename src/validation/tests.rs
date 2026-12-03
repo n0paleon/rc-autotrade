@@ -64,6 +64,39 @@ fn rejects_an_out_of_range_auto_discount_or_cap() {
 }
 
 #[test]
+fn accepts_a_market_floor_and_clears_it_with_null() {
+    let mut payload = valid_target();
+    payload["minMarketPrice"] = json!(0.05);
+    let target = validate_target(&payload, &[], None).unwrap();
+    assert_eq!(target.min_market_price, Some(0.05));
+    // A manual target (no auto price) may carry the guard too.
+    assert!(!target.auto_price);
+
+    payload["minMarketPrice"] = Value::Null;
+    assert_eq!(
+        validate_target(&payload, &[], None)
+            .unwrap()
+            .min_market_price,
+        None
+    );
+
+    let mut zero = valid_target();
+    zero["minMarketPrice"] = json!(0);
+    assert!(
+        validate_target(&zero, &[], None)
+            .unwrap_err()
+            .contains_key("minMarketPrice")
+    );
+    let mut decimals = valid_target();
+    decimals["minMarketPrice"] = json!(0.0500001);
+    assert!(
+        validate_target(&decimals, &[], None)
+            .unwrap_err()
+            .contains_key("minMarketPrice")
+    );
+}
+
+#[test]
 fn extracts_the_id_from_a_marketplace_url() {
     let mut payload = valid_target();
     payload["itemId"] = json!("https://rollercoin.com/marketplace/6319f7baa8ce530569ed16b9?x=1");

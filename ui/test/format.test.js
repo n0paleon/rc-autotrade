@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   applyTotalPriceMarkup,
+  decimalPlaces,
   effectiveTargetPrice,
   formatBytes,
   formatPercent,
@@ -24,6 +25,19 @@ import {
   utilizationClass,
   winRatePct
 } from "../src/lib/format.js";
+
+test("decimalPlaces counts real decimal digits for form validation", () => {
+  // Shared by the auto-price and market-floor fields: trailing zeros are not
+  // decimals, and exponent notation expands before counting.
+  assert.equal(decimalPlaces("0.008"), 3);
+  assert.equal(decimalPlaces("1.500000"), 1);
+  assert.equal(decimalPlaces("12"), 0);
+  assert.equal(decimalPlaces("1e-3"), 3);
+  assert.equal(decimalPlaces("1.1234567"), 7);
+  // An exponent that is not a number is treated as the max precision so the
+  // caller reports a field error instead of accepting it.
+  assert.equal(decimalPlaces("1e-nope"), 7);
+});
 
 test("applies the total price markup used by the target preview", () => {
   // 0% is the exact listing total.

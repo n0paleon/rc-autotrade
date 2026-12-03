@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS targets (
   auto_price              INTEGER NOT NULL DEFAULT 0,
   auto_price_discount_pct REAL NOT NULL DEFAULT 40,
   auto_price_cap          REAL,
+  -- Lowest tracked market level this target may still buy at. NULL = no floor.
+  min_market_price        REAL,
   created_at           INTEGER,
   updated_at           INTEGER
 );
@@ -365,6 +367,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
         "REAL NOT NULL DEFAULT 40",
     )?;
     add_column_if_missing(conn, "targets", "auto_price_cap", "REAL")?;
+    add_column_if_missing(conn, "targets", "min_market_price", "REAL")?;
 
     // The tracked level survives a restart in the market snapshot, so boot
     // resumes the same ceiling instead of waiting for a fresh bucket.

@@ -369,6 +369,17 @@ impl Engine {
             )
             .0
         };
+        // The market floor applies to a follow-up exactly like to a frame: a
+        // fill must not re-arm into a market that is under the operator's floor.
+        let market_level = {
+            let runtime = self.runtime_for(&config.item_id, config.desired_qty);
+            runtime
+                .auto
+                .as_ref()
+                .map(|tracker| tracker.level())
+                .or_else(|| runtime.history.last().map(|point| point.p))
+                .or(runtime.last_price)
+        };
         let plan = plan_order(
             crate::rules::PlanInput {
                 active: config.active,
@@ -385,8 +396,10 @@ impl Engine {
                 high_stock_threshold: i64::MAX,
                 min_acceptable_qty: config.min_acceptable_qty,
                 allow_partial_order: config.allow_partial_order,
+                min_market_price: config.min_market_price,
             },
             pending.unit_price,
+            market_level,
             available as f64,
             false,
             Some(ceiling),

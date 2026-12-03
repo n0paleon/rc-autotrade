@@ -3,6 +3,7 @@ import { WorkerClient, ApiError } from "./lib/client.js";
 import { mergeAutoRuntime } from "./lib/auto-price.js";
 import {
   mergeHistory,
+  mergeMarketFloorRuntime,
   formatInt,
   formatSignedRlt,
   normalizeItemId,
@@ -507,7 +508,10 @@ export function useWorker({ notify }) {
             // `mergeAutoRuntime` keeps the previous value when a worker without
             // the feature omits a field, and preserves explicit nulls (unknown
             // level/ceiling) instead of reviving a stale number.
-            return mergeAutoRuntime(next, data);
+            // The market-floor guard follows the same rule: absent keys keep
+            // the previous readout, explicit nulls clear the tracked level and
+            // false stays false.
+            return mergeMarketFloorRuntime(mergeAutoRuntime(next, data), data);
           });
           break;
         }

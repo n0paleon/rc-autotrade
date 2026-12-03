@@ -34,6 +34,7 @@ fn persists_targets_and_settings_across_reopen() {
         auto.auto_price = true;
         auto.auto_price_discount_pct = 33.5;
         auto.auto_price_cap = Some(0.08);
+        auto.min_market_price = Some(0.05);
         store.upsert_config(auto, None);
         let patch = validation::SettingsPatch {
             mode: Some(Mode::Off),
@@ -50,6 +51,7 @@ fn persists_targets_and_settings_across_reopen() {
     assert!(store.state.configs[0].auto_price);
     assert_eq!(store.state.configs[0].auto_price_discount_pct, 33.5);
     assert_eq!(store.state.configs[0].auto_price_cap, Some(0.08));
+    assert_eq!(store.state.configs[0].min_market_price, Some(0.05));
     assert_eq!(store.state.settings.mode, Mode::Off);
     assert_eq!(store.state.settings.total_price_markup_pct, 7.5);
     let _ = std::fs::remove_dir_all(&dir);

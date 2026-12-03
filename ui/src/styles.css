@@ -901,6 +901,12 @@
     --type-color: var(--color-faint);
   }
 
+  /* The floor chip is a warning, not a fleet state: those targets are armed
+     but the guard is holding their buys until the level recovers. */
+  .type-filter[data-status="floor"] {
+    --type-color: var(--color-warn);
+  }
+
   .type-badge[data-type="miner"],
   .type-filter[data-type="miner"] {
     --type-color: var(--color-orange);

@@ -142,6 +142,25 @@ pub(super) fn runtime_json(
         "autoPending".into(),
         json!(runtime.auto.as_ref().is_some_and(|t| t.is_pending())),
     );
+    // Market floor guard: the deck needs the same level the planner compared so
+    // a card can show "at floor" without recomputing from a raw quote.
+    let market_level = runtime
+        .auto
+        .as_ref()
+        .map(|tracker| tracker.level())
+        .or_else(|| runtime.history.last().map(|point| point.p))
+        .or(runtime.last_price);
+    let floor = config.min_market_price.filter(|floor| *floor > 0.0);
+    value.insert("minMarketPrice".into(), json!(config.min_market_price));
+    value.insert("marketLevel".into(), json!(market_level));
+    value.insert(
+        "atMarketFloor".into(),
+        json!(matches!((floor, market_level), (Some(floor), Some(level)) if level <= floor)),
+    );
+    value.insert(
+        "belowMarketFloor".into(),
+        json!(matches!((floor, market_level), (Some(floor), Some(level)) if level < floor)),
+    );
     value.insert(
         "history".into(),
         serde_json::to_value(history_tail(&runtime.history, history_limit)).unwrap_or(Value::Null),

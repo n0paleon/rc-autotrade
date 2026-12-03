@@ -86,6 +86,7 @@ fn main() {
             auto_price: false,
             auto_price_discount_pct: 40.0,
             auto_price_cap: None,
+            min_market_price: None,
             created_at: None,
             updated_at: None,
         }])

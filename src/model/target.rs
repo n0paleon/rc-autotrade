@@ -33,6 +33,15 @@ pub struct Target {
     /// edit.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub auto_price_cap: Option<f64>,
+    /// Lowest market level this target may still buy at.
+    ///
+    /// Independent of auto price: the engine compares the tracked market level
+    /// (the auto level when auto price is on, the robust minute close otherwise)
+    /// against this value and stops opening orders once the market has fallen
+    /// under it. It is a guard against buying into a market that keeps dropping
+    /// past the operator's floor, not a floor on the ceiling itself.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub min_market_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub created_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -48,6 +57,7 @@ impl Target {
             high_stock_threshold: self.high_stock_threshold,
             min_acceptable_qty: self.min_acceptable_qty,
             allow_partial_order: self.allow_partial_order,
+            min_market_price: self.min_market_price,
         }
     }
 }

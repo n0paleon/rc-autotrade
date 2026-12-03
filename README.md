@@ -164,6 +164,7 @@ Example target:
 | `autoPrice` | Yes | Derives the ceiling from the tracked market level |
 | `autoPriceDiscountPct` | Yes | How far below that level the auto ceiling sits |
 | `autoPriceCap` | Yes | Absolute ceiling auto price may never exceed |
+| `minMarketPrice` | Yes | Stops buying once the tracked market level falls under it |
 | `desiredQty` | Yes | Base quantity per order |
 | `highStockThreshold` | Yes | Doubles the base quantity |
 | `minAcceptableQty` | Yes | Minimum stock for a partial buy |
@@ -176,12 +177,13 @@ Example target:
 
 1. Trading mode is `off`: skip `paused`.
 2. Target is inactive: skip `inactive`.
-3. Price is not finite or is at most 0: skip `invalid-price`.
-4. Stock is not finite or is below 1: skip `no-stock`.
-5. Cheapest price is above `targetPrice` by more than `1e-9`: skip `price-above-target`.
-6. Stock is at least `desiredQty`: use `desiredQty`, or `2 x desiredQty` when stock is also at least `highStockThreshold`.
-7. Stock is below `desiredQty`: take all stock if partial is enabled and stock is at least `minAcceptableQty`, otherwise skip `stock-below-minimum`.
-8. Clamp the quantity between 1 and `min(stock, 10000)` and compute `notional = unitPrice x qty`.
+3. Tracked market level is under `minMarketPrice`: skip `below-market-floor`.
+4. Price is not finite or is at most 0: skip `invalid-price`.
+5. Stock is not finite or is below 1: skip `no-stock`.
+6. Cheapest price is above the effective ceiling by more than `1e-9`: skip `price-above-target`.
+7. Stock is at least `desiredQty`: use `desiredQty`, or `2 x desiredQty` when stock is also at least `highStockThreshold`.
+8. Stock is below `desiredQty`: take all stock if partial is enabled and stock is at least `minAcceptableQty`, otherwise skip `stock-below-minimum`.
+9. Clamp the quantity between 1 and `min(stock, 10000)` and compute `notional = unitPrice x qty`.
 
 ### Target parameters
 
@@ -284,6 +286,35 @@ Example:
 
 With a tracked level of 0.20 RLT the ceiling is 0.12 RLT; the cap only starts
 binding once the level rises above 0.4167 RLT.
+
+#### Market floor guard (`minMarketPrice`)
+
+Optional and independent of auto price. It is the **lowest market level the
+target may still buy at**: the worker compares the tracked market level against
+it and, once the market has fallen under it, stops opening new orders
+(`below-market-floor`). This prevents buying an item whose price trend has
+already dropped past the operator's floor, even when a cheap listing appears
+under the ceiling.
+
+- The compared level is the **auto level** when `autoPrice` is on, and the
+  **duration-weighted minute close** otherwise. It is never the raw best ask:
+  a bait listing under the ceiling must not read as a market crash.
+- Buying stops **strictly below** the floor. A market exactly at the floor is
+  still allowed; the deck flags it as `AT FLOOR` and the runtime field
+  `atMarketFloor` becomes true there.
+- The guard also applies to a local re-arm fired from a fill, so a follow-up
+  cannot slip past it.
+- It is not a ceiling: the effective ceiling still comes from `targetPrice` or
+  the auto rule. `minMarketPrice` only decides whether new buys are allowed at
+  all. A target with a floor is skipped until the tracked level recovers above
+  it.
+- The runtime view exposes `minMarketPrice`, `marketLevel`, `atMarketFloor`
+  and `belowMarketFloor`; the deck uses them for the card badge and the
+  `AT FLOOR` fleet filter.
+
+Example: `targetPrice = 0.0065`, `minMarketPrice = 0.008`. While the tracked
+level is 0.009 the target trades normally; once it drops under 0.008, every
+new order is skipped until the level climbs back above the floor.
 
 #### `desiredQty`
 
@@ -434,6 +465,7 @@ With `allowPartialOrder = false`, the stock 40 row would be skipped with `stock-
 | --- | --- |
 | `paused` | Trading mode is `off` |
 | `inactive` | Target is disarmed |
+| `below-market-floor` | Tracked market level is under `minMarketPrice` |
 | `invalid-price` | Market frame price is invalid or less than or equal to 0 |
 | `no-stock` | Order book is empty or stock is below 1 |
 | `price-above-target` | Cheapest price is above `targetPrice` by more than `1e-9` |

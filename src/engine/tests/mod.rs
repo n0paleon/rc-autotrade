@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod auto;
 mod fills;
+mod floor;
 mod market;
 mod orders;
 mod reconcile;
@@ -59,6 +60,7 @@ pub(super) fn harness() -> Harness {
         auto_price: false,
         auto_price_discount_pct: 40.0,
         auto_price_cap: None,
+        min_market_price: None,
         created_at: None,
         updated_at: None,
     };
