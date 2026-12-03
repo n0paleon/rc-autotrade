@@ -223,6 +223,22 @@
     touch-action: manipulation;
   }
 
+  /* Numeric fields are typed, not clicked up and down. The native steppers
+     fight the pixel frame, and their hit area sits inside the field where a
+     wheel turn would otherwise edit a price or quantity. Removing them is a
+     visual change only: the same values are still validated, and keyboard
+     arrow keys keep working. */
+  input[type="number"] {
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-line-strong) var(--color-night-900);

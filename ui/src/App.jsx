@@ -17,6 +17,7 @@ import { InsightTabs, ScreenRail, SidePanel, ToastStack } from "./components/Das
 import { useWorker } from "./useWorker.js";
 import { useToasts } from "./useToasts.js";
 import { useStoredChoice } from "./lib/hooks.js";
+import { installNumberInputWheelGuard } from "./lib/number-input.js";
 import { EVENT_RATE_STALE_MS, modeOf } from "./lib/constants.js";
 import { shortId } from "./lib/format.js";
 import { sound } from "./lib/sound.js";
@@ -484,6 +485,10 @@ export default function App() {
   const { toasts, push, dismiss } = useToasts();
   const worker = useWorker({ notify: push });
   const { snapshot, authError, busy } = worker;
+
+  // Numbers are typed, not stepped by the wheel. Installing the guard once at
+  // the shell covers every form now and any numeric field added later.
+  useEffect(() => installNumberInputWheelGuard(), []);
 
   return (
     <div className="deck-bg min-h-dvh">
