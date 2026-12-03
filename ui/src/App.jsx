@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MonitorWindow } from "./components/MonitorWindow.jsx";
 import { BackupModal } from "./components/BackupModal.jsx";
 import {
@@ -24,6 +24,36 @@ import { sound } from "./lib/sound.js";
 
 /** Stable id for the manual-reconnect toast so it can be cleared on recovery. */
 const RECONNECT_TOAST_ID = "reconnect-pending";
+
+// The manual is a large, rarely-opened document; loading it on demand keeps the
+// boot screen and the live deck free of its copy, labs, and screenshot plates.
+const ManualPage = lazy(() =>
+  import("./components/manual/ManualPage.jsx").then((module) => ({ default: module.ManualPage }))
+);
+
+/**
+ * The manual is reachable before login, so it is a page overlay rather than a
+ * protected route. `?manual=1` makes it bookmarkable and lets a fresh tab land
+ * on the guide without a worker key.
+ */
+function manualRequested() {
+  try {
+    return new URLSearchParams(window.location.search).get("manual") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setManualParam(open) {
+  const url = new URL(window.location.href);
+  if (open) url.searchParams.set("manual", "1");
+  else {
+    url.searchParams.delete("manual");
+    // A chapter deep link belongs to the manual, not to the deck behind it.
+    url.hash = "";
+  }
+  window.history.replaceState(null, "", url);
+}
 
 /** The screens the phone deck can show, in rail order. */
 const SCREEN_IDS = ["loot", "fleet", "report", "intel", "log"];
@@ -63,7 +93,7 @@ const MemoLootLog = memo(LootLog);
 const MemoReportPanel = memo(ReportPanel);
 const MemoTargetsPanel = memo(TargetsPanel);
 
-function Dashboard({ worker, notify, toasts, dismissToast }) {
+function Dashboard({ worker, notify, toasts, dismissToast, onManual }) {
   const { snapshot, logs, logCount, status, latency, shadowSignals } = worker;
   // One panel at a time below `lg`: the stacked deck is several phone screens
   // of scrolling before the operator reaches the panel they opened the page for.
@@ -320,6 +350,7 @@ function Dashboard({ worker, notify, toasts, dismissToast }) {
         onReconnect={reconnect}
         reconnecting={reconnecting}
         onMonitor={openMonitor}
+        onManual={onManual}
       />
       <Ticker configs={snapshot.configs || []} mock={snapshot.worker?.mock} />
       <div className="deck-enter deck-enter-2 mx-auto w-full max-w-[1600px] px-3 pt-4 sm:px-4 lg:px-6">
@@ -418,7 +449,16 @@ function Dashboard({ worker, notify, toasts, dismissToast }) {
             <span id="footer-version">{snapshot.version || "1.0.0"}</span>
           </span>
           <span className="text-violet">Original bot by @nopaleon.0f</span>
-          <span>Not affiliated with Rollercoin</span>
+          <span className="flex items-center gap-3">
+            <button
+              className="font-mono text-[12px] uppercase tracking-[0.08em] text-info hover:text-gold"
+              type="button"
+              onClick={onManual}
+            >
+              Field manual
+            </button>
+            <span>Not affiliated with Rollercoin</span>
+          </span>
         </div>
       </footer>
 
@@ -485,19 +525,43 @@ export default function App() {
   const { toasts, push, dismiss } = useToasts();
   const worker = useWorker({ notify: push });
   const { snapshot, authError, busy } = worker;
+  const [manualOpen, setManualOpen] = useState(manualRequested);
 
   // Numbers are typed, not stepped by the wheel. Installing the guard once at
   // the shell covers every form now and any numeric field added later.
   useEffect(() => installNumberInputWheelGuard(), []);
 
+  const openManual = useCallback(() => {
+    setManualParam(true);
+    setManualOpen(true);
+  }, []);
+  const closeManual = useCallback(() => {
+    setManualParam(false);
+    setManualOpen(false);
+  }, []);
+
   return (
     <div className="deck-bg min-h-dvh">
       {snapshot ? (
-        <Dashboard worker={worker} notify={push} toasts={toasts} dismissToast={dismiss} />
+        <Dashboard worker={worker} notify={push} toasts={toasts} dismissToast={dismiss} onManual={openManual} />
       ) : (
-        <BootScreen onLogin={worker.login} busy={busy} error={authError} />
+        <BootScreen onLogin={worker.login} busy={busy} error={authError} onManual={openManual} />
       )}
       {!snapshot ? <ToastStack toasts={toasts} onDismiss={dismiss} /> : null}
+      {manualOpen ? (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[75] flex items-center justify-center bg-night-950">
+              <div className="manual-boot" role="status">
+                <span className="led led-pulse bg-gold" aria-hidden="true" />
+                Loading field manual…
+              </div>
+            </div>
+          }
+        >
+          <ManualPage onClose={closeManual} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }
