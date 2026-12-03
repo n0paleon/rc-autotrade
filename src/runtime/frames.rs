@@ -117,6 +117,22 @@ pub(super) fn dispatch(state: &Arc<AppState>, events: Vec<EngineEvent>) {
         match event {
             EngineEvent::Broadcast { kind, data } => state.broadcast(kind, data),
             EngineEvent::Market(tick) => queue_market_tick(state, tick),
+            EngineEvent::Spent { rlt_raw } => {
+                // The simulator never touched a real account; leave the wallet
+                // alone so mock fills cannot drain a live balance.
+                if state.config.mock {
+                    continue;
+                }
+                if let Some(snapshot) = state.balance.record_spend(rlt_raw) {
+                    state.logger.debug_lazy("balance", || {
+                        format!(
+                            "fill charged {} RLT micro-units; wallet now {:?}",
+                            rlt_raw, snapshot.rlt_raw
+                        )
+                    });
+                    state.broadcast("balance", snapshot.to_json());
+                }
+            }
             EngineEvent::Submit(intent) => {
                 let state = state.clone();
                 let tasks = state.tasks.clone();

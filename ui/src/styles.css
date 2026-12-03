@@ -868,6 +868,299 @@
       inset 0 0 0 1px color-mix(in srgb, var(--color-danger) 45%, transparent);
   }
 
+  /* ── wallet chip (header) ────────────────────────────────────────────
+     The account balance is the header's money instrument, sized like the
+     mode button beside it and read left to right: sync lamp, coin, figure,
+     unit, and then its own refresh target.
+
+     The figure is a reading, not a control: only the 24 px cell at the end is
+     a button, so clicking the money cannot spend a sync by accident.
+
+     The sync state is the lamp, in the status language `.chip` already uses.
+     The age — or the error that stopped the last read — is parked in a
+     tooltip that only opens on hover or keyboard focus, so no status line
+     competes with the figure for header space. */
+  .wallet-chip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    height: 32px;
+    padding: 0 0 0 6px;
+    border: 2px solid #05030f;
+    border-radius: 0;
+    background: linear-gradient(180deg, #1a1240, #100b2a);
+    box-shadow: 2px 2px 0 #05030f;
+    color: var(--color-ink);
+    text-align: left;
+  }
+
+  /* The ring is its own layer because the refresh cell tints its background on
+     hover: drawn as a box-shadow it would be painted under that fill and lose
+     the right edge, so it rides above the children instead. */
+  .wallet-chip::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    box-shadow: inset 0 0 0 2px var(--wallet-ring, var(--color-line));
+    pointer-events: none;
+  }
+
+  /* Hovering opens a tooltip that must clear sibling overlays such as the
+     first-run docs hint, so the chip itself joins the top layer while open. */
+  .wallet-chip:hover,
+  .wallet-chip:focus-within {
+    z-index: 61;
+  }
+
+  /* Only a state worth noticing tints the frame; a healthy sync keeps the
+     neutral chrome so the chip does not read as an alert all day. */
+  .wallet-chip[data-tone="info"] {
+    --wallet-ring: color-mix(in srgb, var(--color-info) 50%, transparent);
+  }
+
+  .wallet-chip[data-tone="warn"] {
+    --wallet-ring: color-mix(in srgb, var(--color-gold) 55%, transparent);
+  }
+
+  .wallet-chip[data-tone="danger"] {
+    --wallet-ring: color-mix(in srgb, var(--color-danger) 55%, transparent);
+    background: color-mix(in srgb, var(--color-danger) 12%, #100b2a);
+  }
+
+  /* The six-pixel lamp is the only status mark that is always on screen; its
+     colour is the whole state language, so the chip needs no status word. */
+  .wallet-chip-lamp {
+    align-self: center;
+  }
+
+  .wallet-chip-reading {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  /* The `$` is set in the figure's own mono, one step down so the amount still
+     leads; baseline alignment keeps it on the number's foot rather than an
+     icon's centre. */
+  .wallet-chip-currency {
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--color-gold);
+  }
+
+  /* A wallet can run to thousands of RLT; the fraction stays at full
+     precision but reads as secondary, so the whole part is what is scanned.
+     Digits never animate: a balance must always print the amount held. */
+  .wallet-chip-value {
+    font-family: var(--font-mono);
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: 0.01em;
+  }
+
+  .wallet-chip-fraction {
+    font-size: 0.68em;
+    opacity: 0.62;
+  }
+
+  .wallet-chip-unit {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    color: var(--color-muted);
+  }
+
+  /* The refresh glyph is its own square target: the figure beside it is plain
+     text, so a stray click on the balance can never spend a sync. The divider
+     and the hover fill draw the boundary between reading and action. */
+  .wallet-chip-refresh {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    align-self: stretch;
+    width: 24px;
+    flex: none;
+    border-left: 1px solid var(--color-line);
+    background: transparent;
+    color: var(--color-faint);
+    cursor: pointer;
+    transition:
+      background-color var(--motion-ui) linear,
+      color var(--motion-ui) linear;
+  }
+
+  .wallet-chip-refresh:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-info) 16%, transparent);
+    color: var(--color-info);
+  }
+
+  .wallet-chip-refresh:active:not(:disabled) {
+    background: color-mix(in srgb, var(--color-info) 28%, transparent);
+  }
+
+  .wallet-chip-refresh:focus-visible {
+    outline: 2px solid var(--color-gold);
+    outline-offset: -2px;
+  }
+
+  .wallet-chip-refresh:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+
+  .wallet-chip-action {
+    width: 11px;
+    height: 11px;
+    flex: none;
+  }
+
+  /* A sync in flight steps the glyph like the cabinet's other busy gears. */
+  .wallet-chip[data-busy="true"] .wallet-chip-refresh {
+    color: var(--color-info);
+  }
+
+  /* A read in flight is exactly when the spinner has to stay legible, so the
+     disabled dimming is cancelled for the duration of the sync. */
+  .wallet-chip[data-busy="true"] .wallet-chip-refresh:disabled {
+    opacity: 1;
+  }
+
+  .wallet-chip[data-busy="true"] .wallet-chip-action {
+    animation: gear-step 1.2s steps(8, end) infinite;
+  }
+
+  /* ── wallet sync tooltip ────────────────────────────────────────────
+     The age and any error live here, hidden until the chip is hovered or
+     focused. `pointer-events: none` keeps the bubble from holding the hover
+     open once the pointer leaves the chip. */
+  .wallet-chip-tip {
+    position: absolute;
+    top: calc(100% + 9px);
+    right: -2px;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: max-content;
+    max-width: min(17rem, 72vw);
+    padding: 7px 9px 8px;
+    border: 2px solid var(--color-line-strong);
+    background: #0b0821;
+    box-shadow: 4px 4px 0 #05030f;
+    text-align: left;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-2px);
+    pointer-events: none;
+    transition:
+      opacity var(--motion-tap) linear,
+      transform var(--motion-tap) var(--ease-pixel-4),
+      visibility 0s linear var(--motion-tap);
+  }
+
+  .wallet-chip:hover .wallet-chip-tip,
+  .wallet-chip:focus-within .wallet-chip-tip {
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+    transition:
+      opacity var(--motion-tap) linear var(--motion-ui),
+      transform var(--motion-tap) var(--ease-pixel-4) var(--motion-ui),
+      visibility 0s linear var(--motion-ui);
+  }
+
+  /* The pixel speech tail points back at the refresh glyph. */
+  .wallet-chip-tip::before,
+  .wallet-chip-tip::after {
+    content: "";
+    position: absolute;
+    width: 0;
+    height: 0;
+  }
+
+  .wallet-chip-tip::before {
+    top: -8px;
+    right: 9px;
+    border-right: 7px solid transparent;
+    border-bottom: 8px solid var(--color-line-strong);
+    border-left: 7px solid transparent;
+  }
+
+  .wallet-chip-tip::after {
+    top: -4px;
+    right: 12px;
+    border-right: 4px solid transparent;
+    border-bottom: 5px solid #0b0821;
+    border-left: 4px solid transparent;
+  }
+
+  .wallet-chip-tip-state {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .wallet-chip-tip-line {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.45;
+    letter-spacing: 0.02em;
+    color: var(--color-ink-dim);
+    overflow-wrap: anywhere;
+  }
+
+  .wallet-chip-tip-error {
+    color: color-mix(in srgb, var(--color-danger) 45%, var(--color-ink));
+  }
+
+  .wallet-chip-tip-hint {
+    margin-top: 1px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    line-height: 1.45;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-faint);
+  }
+
+  /* A phone has no pointer to hover, and no room for a second header row:
+     the chip keeps the lamp, coin, whole amount and its own refresh target,
+     while the unit, the fraction and the tooltip wait for a wider screen. */
+  @media (max-width: 639px) {
+    .wallet-chip {
+      height: 30px;
+      gap: 4px;
+      padding: 0 0 0 5px;
+    }
+
+    .wallet-chip-unit,
+    .wallet-chip-fraction,
+    .wallet-chip-tip {
+      display: none;
+    }
+
+    .wallet-chip-currency {
+      font-size: 11px;
+    }
+
+    .wallet-chip-value {
+      font-size: 13px;
+    }
+  }
+
   .led {
     @apply h-1.5 w-1.5 shrink-0;
     background-color: currentColor;
@@ -4446,10 +4739,27 @@
 
   /* ── annotated plates ────────────────────────────────────────────── */
   .manual-plate {
+    max-width: 860px;
     margin-block: 1.25rem;
     border: 2px solid var(--color-line);
     background: #0b0821;
     box-shadow: 6px 6px 0 #05030f;
+  }
+
+  /* A wide table keeps its native column widths; a card crop is enlarged a
+     little so its small mono labels stay readable, and a tall form is centred
+     at the prose measure instead of stretched across it. */
+  .manual-plate-wide {
+    max-width: 1000px;
+  }
+
+  .manual-plate-standard {
+    max-width: 760px;
+  }
+
+  .manual-plate-compact {
+    max-width: 480px;
+    margin-inline: auto;
   }
 
   /* A tall dialog or sidebar panel is its own plate: centred at its real
@@ -4507,10 +4817,27 @@
     text-underline-offset: 2px;
   }
 
+  .manual-plate-pan-hint {
+    display: none;
+    align-items: center;
+    gap: 0.2rem;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-faint);
+  }
+
   .manual-plate-frame {
     position: relative;
     overflow: hidden;
     background: #080617;
+  }
+
+  .manual-plate-canvas {
+    position: relative;
+    width: 100%;
   }
 
   .manual-plate-img {
@@ -4518,6 +4845,7 @@
     width: 100%;
     height: auto;
     border-bottom: 1px solid var(--color-line);
+    background: #080617;
   }
 
   .manual-plate-compact .manual-plate-img {
@@ -4552,8 +4880,8 @@
   .manual-highlight {
     position: absolute;
     z-index: 1;
-    border: 1px dashed rgb(255 210 63 / 0.75);
-    background: rgb(255 210 63 / 0.06);
+    border: 1px dashed rgb(255 210 63 / 0.5);
+    background: rgb(255 210 63 / 0.045);
     pointer-events: none;
     transition: background-color var(--motion-ui) linear, border-color var(--motion-ui) linear;
   }
@@ -4577,6 +4905,33 @@
       width: 1.3rem;
       height: 1.3rem;
       font-size: 9.5px;
+    }
+  }
+
+  /* Below the desktop layout a wide table or form would otherwise shrink its
+     13 px rows into pixels. The frame becomes a sideways viewport: the canvas
+     keeps the capture's native CSS size, pins stay glued to their percentages,
+     and the reader swipes to the column they want to inspect. */
+  @media (max-width: 767px) {
+    .manual-plate-wide .manual-plate-frame,
+    .manual-plate-standard .manual-plate-frame,
+    .manual-plate-portrait .manual-plate-frame {
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .manual-plate-wide .manual-plate-canvas,
+    .manual-plate-standard .manual-plate-canvas,
+    .manual-plate-portrait .manual-plate-canvas {
+      width: var(--plate-native-width);
+    }
+
+    .manual-plate-wide .manual-plate-pan-hint,
+    .manual-plate-standard .manual-plate-pan-hint,
+    .manual-plate-portrait .manual-plate-pan-hint {
+      display: inline-flex;
+      margin-left: auto;
     }
   }
 
@@ -4664,6 +5019,77 @@
     border: 0;
     background: transparent;
     padding-top: 0.25rem;
+  }
+
+  /* ── full-size dialog ───────────────────────────────────────────────── */
+  /* The plate already shows the crop at column width; this dialog shows the
+     same 2× capture at its native size and lets a narrow screen pan around it
+     instead of shrinking the labels into unreadable pixels. */
+  .manual-plate-dialog {
+    width: min(1120px, calc(100vw - 2rem));
+    max-width: none;
+    max-height: min(90dvh, 1100px);
+    margin: auto;
+    border: 2px solid var(--color-line-strong);
+    background: #08051c;
+    color: var(--color-ink);
+    padding: 0;
+    box-shadow: 8px 8px 0 #05030f;
+  }
+
+  .manual-plate-dialog::backdrop {
+    background: rgb(5 3 15 / 0.86);
+  }
+
+  .manual-plate-dialog-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    border-bottom: 2px solid var(--color-line);
+    background: var(--color-night-850);
+    padding: 0.4rem 0.6rem;
+  }
+
+  .manual-plate-dialog-canvas {
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: #080617;
+    max-height: calc(90dvh - 7.5rem);
+  }
+
+  .manual-plate-dialog-canvas img {
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: none;
+    max-height: none;
+  }
+
+  .manual-plate-dialog-note {
+    margin: 0;
+    border-top: 1px solid var(--color-line);
+    padding: 0.55rem 0.7rem;
+    font-size: 0.78rem;
+    line-height: 1.55;
+    color: var(--color-faint);
+  }
+
+  .manual-plate-dialog-hint {
+    display: inline-block;
+    margin-left: 0.25rem;
+    color: var(--color-info);
+  }
+
+  @media (max-width: 639px) {
+    .manual-plate-dialog {
+      width: calc(100vw - 1rem);
+      max-height: 92dvh;
+    }
+
+    .manual-plate-dialog-canvas {
+      max-height: calc(92dvh - 8rem);
+    }
   }
 
   /* ── diagrams: trace & ruler ─────────────────────────────────────── */

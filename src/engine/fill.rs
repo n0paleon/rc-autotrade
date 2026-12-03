@@ -194,6 +194,12 @@ impl Engine {
                 kind: "report",
                 data: serde_json::to_value(store.report_view()).unwrap_or(Value::Null),
             });
+            // The wallet is memory-only, but each fill still has to move it
+            // immediately instead of waiting up to five minutes for the next
+            // profile sync. `price_raw` is the exact charged amount.
+            events.push(EngineEvent::Spent {
+                rlt_raw: fill.price_raw,
+            });
             self.logger
                 .debug("fill", format!("recorded {entry_id} for {item_id}"));
             events.extend(self.rearm_after_fill(

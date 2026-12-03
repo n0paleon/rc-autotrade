@@ -86,6 +86,23 @@ fn mock_app(captured: Arc<Mutex<Captured>>) -> Router {
             ),
         )
         .route(
+            "/api/profile/static-user-profile-data",
+            get(
+                |State(state): State<Arc<Mutex<Captured>>>,
+                 headers: HeaderMap,
+                 uri: axum::http::Uri| async move {
+                    capture(State(state), headers, uri, None).await;
+                    Json(json!({
+                        "success": true,
+                        "data": {
+                            "balances": { "rlt": 1_035_346_630_i64, "btc": 4176 }
+                        },
+                        "error": ""
+                    }))
+                },
+            ),
+        )
+        .route(
             "/api/reject",
             post(|| async {
                 (
@@ -240,6 +257,54 @@ async fn item_info_returns_the_data_object() {
     let state = captured.lock().unwrap();
     assert!(state.paths[0].contains("itemId=6319f7baa8ce530569ed16b9"));
     assert!(state.paths[0].contains("itemType=miner"));
+}
+
+#[tokio::test]
+async fn balance_reads_the_rlt_amount_with_bearer_auth_and_no_csrf() {
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let base = spawn(mock_app(captured.clone())).await;
+    let client = ApiClient::with_default_timeout(&base);
+
+    let result = client.fetch_balance(&credentials()).await;
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.rlt_raw, Some(1_035_346_630));
+    assert!(!result.unauthorized);
+    assert!(result.error.is_none());
+
+    let state = captured.lock().unwrap();
+    let headers = &state.headers[0];
+    assert_eq!(headers["authorization"], "Bearer access-1");
+    assert_eq!(headers["accept"], "application/json");
+    assert!(
+        headers.get("x-csrf-token").is_none(),
+        "the profile endpoint requires no CSRF header"
+    );
+    assert!(
+        state.paths[0].contains("/api/profile/static-user-profile-data"),
+        "got {}",
+        state.paths[0]
+    );
+}
+
+#[tokio::test]
+async fn an_unauthorized_balance_read_is_flagged_for_the_caller() {
+    let app = Router::new().route(
+        "/api/profile/static-user-profile-data",
+        get(|| async {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "session expired" })),
+            )
+        }),
+    );
+    let base = spawn(app).await;
+    let client = ApiClient::with_default_timeout(&base);
+
+    let result = client.fetch_balance(&credentials()).await;
+    assert!(!result.ok);
+    assert_eq!(result.status, 401);
+    assert!(result.unauthorized);
+    assert_eq!(result.error.as_deref(), Some("session expired"));
 }
 
 #[tokio::test]

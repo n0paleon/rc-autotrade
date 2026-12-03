@@ -351,6 +351,8 @@ function Dashboard({ worker, notify, toasts, dismissToast, onManual }) {
         reconnecting={reconnecting}
         onMonitor={openMonitor}
         onManual={onManual}
+        onRefreshBalance={worker.refreshBalance}
+        notify={notify}
       />
       <Ticker configs={snapshot.configs || []} mock={snapshot.worker?.mock} />
       <div className="deck-enter deck-enter-2 mx-auto w-full max-w-[1600px] px-3 pt-4 sm:px-4 lg:px-6">

@@ -57,7 +57,12 @@ pub(super) async fn post_session(
         // Manual credential replacement must re-handshake even when the feed
         // still reports "online": that socket is authenticated with the old
         // token, so a manual change always forces a reconnect.
+        let snapshot = state
+            .balance
+            .clear("Waiting for the first sync of the new session.");
+        state.broadcast("balance", snapshot.to_json());
         reconnect_gateway(&state, "session updated", true).await;
+        crate::runtime::spawn_balance_refresh_after_session_change(&state, "session");
     }
 
     Json(json!({ "ok": true, "changed": changed, "session": status })).into_response()
@@ -86,6 +91,8 @@ pub(super) async fn delete_session(_auth: Auth, State(state): State<Arc<AppState
         "Rollercoin session cleared from the control deck",
     );
     state.broadcast("session", status.clone());
+    let snapshot = state.balance.clear("Rollercoin session cleared.");
+    state.broadcast("balance", snapshot.to_json());
     if changed {
         reconnect_gateway(&state, "session cleared", true).await;
     }
@@ -136,9 +143,14 @@ pub(super) async fn push_session(
             store.session_status()
         };
         state.broadcast("session", status);
+        let snapshot = state
+            .balance
+            .clear("Waiting for the first sync of the bridged session.");
+        state.broadcast("balance", snapshot.to_json());
         // A bridge push replaces the live token, so the feed must re-handshake
         // or it keeps running (and eventually failing) on the previous one.
         reconnect_gateway(&state, "bridge session", true).await;
+        crate::runtime::spawn_balance_refresh_after_session_change(&state, "bridge");
     }
 
     Json(json!({ "ok": true, "accepted": accepted, "session": session })).into_response()

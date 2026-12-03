@@ -12,6 +12,7 @@
 //! distinctive ClientHello, so that fingerprint risk is accepted rather than
 //! eliminated.
 
+mod balance;
 mod client;
 mod item_info;
 mod parse;
@@ -25,9 +26,11 @@ mod tests;
 pub use crate::constants::USER_AGENT;
 pub use client::ApiClient;
 pub use types::{
-    Credentials, HttpMarks, ItemInfoResult, PurchaseRequest, PurchaseResult, RefreshResult,
+    BalanceResult, Credentials, HttpMarks, ItemInfoResult, PurchaseRequest, PurchaseResult,
+    RefreshResult,
 };
 
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const ITEM_INFO_TIMEOUT_MS: u64 = 8_000;
+const BALANCE_TIMEOUT_MS: u64 = 10_000;
 const BODY_PREVIEW_CHARS: usize = 240;

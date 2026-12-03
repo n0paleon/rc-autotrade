@@ -10,6 +10,7 @@ import {
   winRatePct
 } from "./lib/format.js";
 import { mergeQuote } from "./lib/quote.js";
+import { mergeBalanceState } from "./lib/balance.js";
 import { sound } from "./lib/sound.js";
 import {
   DEFAULT_SETTINGS,
@@ -639,6 +640,18 @@ export function useWorker({ notify }) {
           nextMutationVersion(sessionMutationVersions, "session");
           setSnapshot((previous) => (previous ? { ...previous, session: data } : previous));
           break;
+        case "balance":
+          if (data) {
+            setSnapshot((previous) =>
+              previous
+                ? {
+                    ...previous,
+                    balance: mergeBalanceState(previous.balance, data)
+                  }
+                : previous
+            );
+          }
+          break;
         case "gateway": {
           nextMutationVersion(gatewayMutationVersions, "reconnect");
           const previousStatus = gatewayRef.current;
@@ -1079,6 +1092,38 @@ export function useWorker({ notify }) {
     }
   }, [request, snapshot]);
 
+  const refreshBalance = useCallback(async () => {
+    setSnapshot((previous) =>
+      previous
+        ? {
+            ...previous,
+            balance: { ...(previous.balance || {}), fetching: true, lastError: null }
+          }
+        : previous
+    );
+    try {
+      const result = await request("/api/balance/refresh", { method: "POST" });
+      if (result?.balance) {
+        setSnapshot((previous) =>
+          previous
+            ? {
+                ...previous,
+                balance: mergeBalanceState(previous.balance, result.balance)
+              }
+            : previous
+        );
+      }
+      return result;
+    } catch (error) {
+      setSnapshot((previous) =>
+        previous
+          ? { ...previous, balance: { ...(previous.balance || {}), fetching: false } }
+          : previous
+      );
+      throw error;
+    }
+  }, [request]);
+
   const rotateAccessKey = useCallback(
     async () => {
       const result = await request("/api/auth/rotate", { method: "POST" });
@@ -1320,6 +1365,7 @@ export function useWorker({ notify }) {
     refreshSession,
     saveSession,
     clearSession,
+    refreshBalance,
     rotateAccessKey,
     resetStats,
     exportBackup,

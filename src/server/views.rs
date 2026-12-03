@@ -133,6 +133,7 @@ impl AppState {
             },
             "gateway": gateway,
             "session": store.session_status(),
+            "balance": self.balance.snapshot_json(),
             "latency": latency,
             "benchmark": self.benchmark_snapshot(),
             "keepalive": self

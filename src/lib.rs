@@ -6,6 +6,7 @@
 pub mod api;
 pub mod autoprice;
 pub mod backup;
+pub mod balance;
 pub mod benchmark;
 pub mod blocking;
 pub mod clock;

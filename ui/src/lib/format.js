@@ -41,6 +41,34 @@ export function formatRlt(value) {
   return Number.isFinite(number) ? number.toFixed(6) : "0.000000";
 }
 
+/**
+ * Same RLT precision as `formatRlt`, but the whole part is grouped
+ * (`1,127.841753`). A wallet balance can run to thousands of RLT, where six
+ * unbroken digits are hard to scan at a glance.
+ */
+export function formatRltGrouped(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "0.000000";
+  const sign = number < 0 ? "-" : "";
+  const [whole, fraction] = Math.abs(number).toFixed(6).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${sign}${grouped}.${fraction}`;
+}
+
+/**
+ * Splits a grouped RLT figure so the fraction can be rendered smaller than the
+ * whole part. The digits and separators stay exactly those of
+ * `formatRltGrouped`; callers join both halves back with no extra styling when
+ * they only need the text.
+ */
+export function rltParts(value) {
+  const text = formatRltGrouped(value);
+  const index = text.indexOf(".");
+  return index < 0
+    ? { whole: text, fraction: "", text }
+    : { whole: text.slice(0, index), fraction: text.slice(index), text };
+}
+
 export function formatSignedRlt(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return "0.000000";

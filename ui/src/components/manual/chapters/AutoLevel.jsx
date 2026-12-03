@@ -1,5 +1,7 @@
 import { Block, Chapter, DataTable, Formula, Note, Thesis } from "../blocks.jsx";
 import { AutoPriceTrace } from "../figures.jsx";
+import { ScreenshotPlate } from "../plates.jsx";
+import { SHOTS } from "../screenshots.js";
 
 export default function AutoLevel() {
   return (
@@ -32,6 +34,10 @@ export default function AutoLevel() {
         note="Level adalah hasil olahan di atas, bukan ask termurah. Cap hanya bisa menurunkan ceiling, tidak pernah menaikkannya."
         example={<p>Level <code>0,014</code> dan diskon <code>20 %</code> → ceiling <code>0,0112</code> RLT.</p>}
       />
+
+      <Block title="Cara kartu menampilkan ceiling itu" kicker="DI KARTU TARGET">
+        <ScreenshotPlate shot={SHOTS.cardAuto} />
+      </Block>
 
       <AutoPriceTrace />
 

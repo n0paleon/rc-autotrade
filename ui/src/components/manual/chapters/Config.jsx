@@ -1,4 +1,6 @@
 import { Block, Chapter, DataTable, Formula, Note, Prose, Thesis } from "../blocks.jsx";
+import { ScreenshotPlate } from "../plates.jsx";
+import { SHOTS } from "../screenshots.js";
 
 export default function Config() {
   return (
@@ -12,6 +14,10 @@ export default function Config() {
         Off berhenti tanpa biaya, shadow berlatih dengan ritme yang sama seperti live, dan markup hanya
         memperlonggar batas total purchase — bukan mengubah qty atau keputusan.
       </Thesis>
+
+      <Block title="Empat kontrol ritme di panel CONFIG" kicker="DI PANEL">
+        <ScreenshotPlate shot={SHOTS.config} />
+      </Block>
 
       <Block title="Mode menentukan apa yang boleh terjadi" kicker="MODE">
         <DataTable

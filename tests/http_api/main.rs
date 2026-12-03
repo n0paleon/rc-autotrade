@@ -3,6 +3,7 @@
 
 mod activity;
 mod backup;
+mod balance;
 mod benchmark;
 mod configs;
 mod state;
@@ -72,6 +73,10 @@ pub(crate) async fn spawn_upstream(calls: Arc<Mutex<usize>>) -> String {
     let app = Router::new()
         .route("/api/marketplace/item-info", get(item_info_handler))
         .route(
+            "/api/profile/static-user-profile-data",
+            get(profile_handler),
+        )
+        .route(
             "/api/marketplace/purchase-item",
             post(|| async { Json(json!({})) }),
         )
@@ -82,6 +87,31 @@ pub(crate) async fn spawn_upstream(calls: Arc<Mutex<usize>>) -> String {
         let _ = axum::serve(listener, app).await;
     });
     format!("http://{address}")
+}
+
+pub(crate) async fn profile_handler(headers: axum::http::HeaderMap) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let authorized = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        == Some("Bearer linked-token");
+    if !authorized {
+        return (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing token" })),
+        )
+            .into_response();
+    }
+    Json(json!({
+        "success": true,
+        "data": {
+            "user": { "id": "u1", "name": "Taco" },
+            "balances": { "rlt": 1_035_346_630_i64, "btc": 4176 }
+        },
+        "error": ""
+    }))
+    .into_response()
 }
 
 pub(crate) async fn spawn_worker(data_dir: std::path::PathBuf, api_base: String) -> String {

@@ -1,5 +1,7 @@
 import { Badge, Block, DataTable, Formula, Note, Prose } from "../blocks.jsx";
 import { SignalChain } from "../figures.jsx";
+import { ScreenshotPlate } from "../plates.jsx";
+import { SHOTS } from "../screenshots.js";
 
 /**
  * Page 01 is both the cover and the short version of the whole guide: the
@@ -57,8 +59,9 @@ export default function Overview({ onNavigate }) {
           </div>
           <p className="manual-hero-note">
             Bot hanya mengeksekusi angka yang kamu berikan. Kalau ceiling-nya masuk akal, hasilnya lebih
-            masuk akal. Angka di panduan ditulis dengan koma (0,012); kolom input memakai titik (0.012).
-            Nilainya sama. Contoh memakai data MOCK, jadi angka pasar kamu pasti berbeda.
+            masuk akal. Screenshot di halaman berikutnya menunjukkan di mana angka itu tinggal, bukan
+            menggantikan penjelasannya. Angka di panduan ditulis dengan koma (0,012); kolom input memakai
+            titik (0.012). Nilainya sama. Contoh memakai data MOCK, jadi angka pasar kamu pasti berbeda.
           </p>
         </div>
       </div>
@@ -110,6 +113,13 @@ export default function Overview({ onNavigate }) {
             note="Profit tercatat 0,05 RLT. Terhadap ceiling itu 8,3 %. Terhadap level pasar, kamu beli 21,4 % lebih murah."
             example={<p>Dua persentase itu benar sekaligus. Jangan memakai yang lebih kecil untuk menyimpulkan strategi buruk, atau yang lebih besar untuk menyimpulkan strategi hebat.</p>}
           />
+          <Prose>
+            <p>
+              Penanda bernomor di screenshot menunjuk baris yang sedang dibahas; daftar di bawah gambar
+              memakai nomor yang sama. Tombol <b>Ukuran penuh</b> membuka tangkapan layar yang lebih besar.
+            </p>
+          </Prose>
+          <ScreenshotPlate shot={SHOTS.loot} />
         </Block>
 
         <Block title="Urutan mengisi angka" kicker="MULAI">

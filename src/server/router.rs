@@ -16,6 +16,7 @@ use super::AppState;
 use super::analytics::{events_view, item_activity_view, price_history_view};
 use super::auth::rotate_auth;
 use super::backup::{get_backup, post_backup};
+use super::balance::{balance_view, refresh_balance_endpoint};
 use super::configs::{delete_config, get_configs, patch_config, post_config, put_configs};
 use super::history::{delete_history, history, history_detail, report};
 use super::item_info::item_info;
@@ -45,6 +46,8 @@ pub fn router(state: Arc<AppState>, dist_dir: PathBuf) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/state", get(state_view))
+        .route("/api/balance", get(balance_view))
+        .route("/api/balance/refresh", post(refresh_balance_endpoint))
         .route(
             "/api/configs",
             get(get_configs).put(put_configs).post(post_config),

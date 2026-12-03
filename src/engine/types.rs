@@ -20,6 +20,12 @@ pub enum EngineEvent {
     /// building (and then walking) a JSON tree per frame.
     Market(Box<MarketTick>),
     Submit(Box<OrderIntent>),
+    /// A confirmed fill whose RLT cost should leave the cached wallet balance.
+    /// The value is the upstream `price` field in micro-RLT, i.e. the exact
+    /// amount the marketplace charged for this order.
+    Spent {
+        rlt_raw: f64,
+    },
 }
 
 /// One market tick as the control socket receives it.
