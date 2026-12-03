@@ -13,7 +13,8 @@ import {
   itemTypeOf,
   ITEM_TYPE_ORDER,
   lootMarginPct,
-  lootMarginSuffix,
+  lootMarginText,
+  lootMarginTone,
   lootProfitTone,
   marketplaceUrl,
   matchesLootFilter,
@@ -388,46 +389,90 @@ test("matchesLootFilter mirrors the server-side /api/history filter rules", () =
   assert.equal(matchesLootFilter(undefined, { status: "filled" }), false);
 });
 
-test("lootMarginPct reports profit as a share of spend", () => {
-  // Same ratio the per-product report calls "margin": profit ÷ spend, one
-  // decimal like the server's rounding.
+test("lootMarginPct reports profit as a share of the target value", () => {
+  // (target − buy) ÷ target: how far below the ceiling the fill landed, so it
+  // stays below 100% instead of measuring profit against what was spent.
   assert.equal(
-    lootMarginPct({ status: "filled", profitRlt: 3.48369, totalPrice: 8.51445 }),
-    40.9
+    lootMarginPct({ status: "filled", profitRlt: 0.291251, targetPrice: 1, qty: 1 }),
+    29.1
   );
   assert.equal(
-    lootMarginPct({ status: "filled", profitRlt: 0.010287, totalPrice: 0.042525 }),
-    24.2
+    lootMarginPct({ status: "filled", profitRlt: 0.0009, targetPrice: 0.00552, qty: 1 }),
+    16.3
   );
-  assert.equal(lootMarginPct({ status: "filled", profitRlt: 1, totalPrice: 3 }), 33.3);
-  assert.equal(lootMarginPct({ status: "filled", profitRlt: -0.25, totalPrice: 0.2 }), -125);
-  assert.equal(lootMarginPct({ status: "filled", profitRlt: 0, totalPrice: 0.2 }), 0);
+  assert.equal(
+    lootMarginPct({ status: "filled", profitRlt: 0.022268, targetPrice: 0.005515, qty: 38 }),
+    10.6
+  );
+  assert.equal(
+    lootMarginPct({ status: "filled", profitRlt: 0.162555, targetPrice: 0.112311, qty: 5 }),
+    28.9
+  );
+  assert.equal(lootMarginPct({ status: "filled", profitRlt: 1, targetPrice: 3, qty: 1 }), 33.3);
+  assert.equal(lootMarginPct({ status: "filled", profitRlt: -0.25, targetPrice: 1, qty: 1 }), -25);
+  assert.equal(lootMarginPct({ status: "filled", profitRlt: 0, targetPrice: 1, qty: 1 }), 0);
 
-  // A failed order spent nothing: no ratio exists, so the row prints no percentage.
-  assert.equal(lootMarginPct({ status: "failed", profitRlt: 0, totalPrice: 0 }), null);
-  // Missing or non-positive spend has no meaningful denominator either.
-  assert.equal(lootMarginPct({ status: "filled", profitRlt: 0.5, totalPrice: 0 }), null);
+  // No ratio: failed orders and rows without a usable target or quantity.
+  assert.equal(lootMarginPct({ status: "failed", profitRlt: 0, targetPrice: 1, qty: 0 }), null);
+  assert.equal(lootMarginPct({ status: "filled", profitRlt: 0.5, targetPrice: 0, qty: 1 }), null);
+  assert.equal(lootMarginPct({ status: "filled", profitRlt: 0.5, targetPrice: 1, qty: 0 }), null);
   assert.equal(lootMarginPct({ status: "filled", profitRlt: 0.5 }), null);
-  assert.equal(lootMarginPct({ status: "filled", profitRlt: "nope", totalPrice: 1 }), null);
+  assert.equal(lootMarginPct({ status: "filled", profitRlt: "nope", targetPrice: 1, qty: 1 }), null);
   assert.equal(lootMarginPct(null), null);
   assert.equal(lootMarginPct(undefined), null);
 });
 
-test("lootMarginSuffix formats the parenthetical margin after the RLT figure", () => {
-  // The leading space belongs to the suffix, so a row can print value + suffix
-  // without a conditional.
+test("lootMarginText prints the margin percent or an em dash", () => {
+  // The column value carries its own percent sign, no leading plus: the
+  // colour carries the sign for positive rows.
   assert.equal(
-    lootMarginSuffix({ status: "filled", profitRlt: 3.48369, totalPrice: 8.51445 }),
-    " (40.9%)"
+    lootMarginText({ status: "filled", profitRlt: 0.291251, targetPrice: 1, qty: 1 }),
+    "29.1%"
   );
-  assert.equal(lootMarginSuffix({ status: "filled", profitRlt: 1, totalPrice: 3 }), " (33.3%)");
-  assert.equal(lootMarginSuffix({ status: "filled", profitRlt: -0.25, totalPrice: 0.2 }), " (-125.0%)");
-  assert.equal(lootMarginSuffix({ status: "filled", profitRlt: 0, totalPrice: 0.2 }), " (0.0%)");
+  assert.equal(
+    lootMarginText({ status: "filled", profitRlt: -0.25, targetPrice: 1, qty: 1 }),
+    "-25.0%"
+  );
+  assert.equal(
+    lootMarginText({ status: "filled", profitRlt: 0, targetPrice: 1, qty: 1 }),
+    "0.0%"
+  );
 
-  // No ratio: failed orders (no spend) and rows with no spend stay bare.
-  assert.equal(lootMarginSuffix({ status: "failed", profitRlt: 0, totalPrice: 0 }), "");
-  assert.equal(lootMarginSuffix({ status: "filled", profitRlt: 0.5, totalPrice: 0 }), "");
-  assert.equal(lootMarginSuffix(null), "");
+  // No ratio: failed orders (nothing obtained) and rows without a usable
+  // target fall back to an em dash like the other read-only columns.
+  assert.equal(
+    lootMarginText({ status: "failed", profitRlt: 0, targetPrice: 1, qty: 0 }),
+    "—"
+  );
+  assert.equal(
+    lootMarginText({ status: "filled", profitRlt: 0.5, targetPrice: 0, qty: 1 }),
+    "—"
+  );
+  assert.equal(lootMarginText(null), "—");
+});
+
+test("lootMarginTone colours the margin by its sign and mutes missing rows", () => {
+  assert.equal(
+    lootMarginTone({ status: "filled", profitRlt: 0.291251, targetPrice: 1, qty: 1 }),
+    "text-signal"
+  );
+  assert.equal(
+    lootMarginTone({ status: "filled", profitRlt: -0.25, targetPrice: 1, qty: 1 }),
+    "text-danger"
+  );
+  assert.equal(
+    lootMarginTone({ status: "filled", profitRlt: 0, targetPrice: 1, qty: 1 }),
+    "text-ink"
+  );
+  // A missing ratio is neutral: the dash must not read as a loss or a win.
+  assert.equal(
+    lootMarginTone({ status: "failed", profitRlt: 0, targetPrice: 1, qty: 0 }),
+    "text-muted"
+  );
+  assert.equal(
+    lootMarginTone({ status: "filled", profitRlt: 0.5, targetPrice: 0, qty: 1 }),
+    "text-muted"
+  );
 });
 
 test("lootProfitTone colours the loot profit by its sign", () => {
