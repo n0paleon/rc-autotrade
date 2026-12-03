@@ -7,6 +7,8 @@ import {
   formatPreciseMs,
   formatSignedRlt,
   formatTime,
+  lootMarginSuffix,
+  lootProfitTone,
   shortId
 } from "../lib/format.js";
 import { ttfbAt } from "../lib/timings.js";
@@ -362,8 +364,11 @@ export function LootDetailModal({ entry: summary, onClose, request }) {
           </div>
           <div>
             <p className="text-micro uppercase tracking-[0.08em] text-faint">Profit</p>
-            <p className={entry.profitRlt > 0 ? "text-gold" : entry.profitRlt < 0 ? "text-danger" : "text-ink-dim"}>
+            <p className={lootProfitTone(entry.profitRlt)}>
               {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
+              <span className="text-micro" title="Margin: profit ÷ spend for this order">
+                {lootMarginSuffix(entry)}
+              </span>
             </p>
           </div>
           <div>

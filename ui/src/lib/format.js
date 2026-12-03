@@ -511,6 +511,45 @@ export function matchesLootFilter(entry, { q = "", status = "", profit = "" } = 
   return true;
 }
 
+/**
+ * Margin for one loot entry: profit ÷ spend, as a percentage with one decimal.
+ *
+ * The report uses the same ratio (`marginPct` in `store::orders`), so a loot
+ * row and the per-product report never disagree about what "margin" means.
+ * A failed order spent nothing, so the ratio is undefined: the row still
+ * prints a zero profit, but this returns `null` instead of inventing a 0%.
+ */
+export function lootMarginPct(entry) {
+  if (!entry || entry.status === "failed") return null;
+  const profit = Number(entry.profitRlt);
+  const spend = Number(entry.totalPrice);
+  if (!Number.isFinite(profit) || !Number.isFinite(spend) || spend <= 0) return null;
+  return Math.round((profit / spend) * 1000) / 10;
+}
+
+/**
+ * Margin as the parenthetical suffix a loot row appends to its RLT figure:
+ * " (3.0%)", or "" when there is no ratio to show (a failed order or a row
+ * with no recorded spend). The leading space is part of the suffix so callers
+ * can render value + suffix unconditionally.
+ */
+export function lootMarginSuffix(entry) {
+  const pct = lootMarginPct(entry);
+  return pct == null ? "" : ` (${pct.toFixed(1)}%)`;
+}
+
+/**
+ * Sign tone for a loot profit figure: green above zero, white at zero, red
+ * below. Zero stays white instead of a failure colour so a break-even fill
+ * and a failed order read calm next to the red losses. Unknown values are
+ * treated as zero.
+ */
+export function lootProfitTone(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number === 0) return "text-ink";
+  return number > 0 ? "text-signal" : "text-danger";
+}
+
 export function mergeHistory(history, point, bucket, low, high, rawLow, rawHigh) {
   const next = Array.isArray(history) ? [...history] : [];
   const last = next[next.length - 1];

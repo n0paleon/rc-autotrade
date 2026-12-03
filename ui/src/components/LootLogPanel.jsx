@@ -10,6 +10,8 @@ import {
   formatSignedRlt,
   formatTime,
   isRecent,
+  lootMarginSuffix,
+  lootProfitTone,
   matchesLootFilter,
   shortId
 } from "../lib/format.js";
@@ -387,8 +389,11 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
                   ) : null}
                 </div>
                 <div className="shrink-0 text-right">
-                  <p className={`font-mono text-[13px] tabular-nums ${entry.profitRlt > 0 ? "text-gold" : entry.profitRlt < 0 ? "text-danger" : "text-ink-dim"}`}>
+                  <p className={`font-mono text-[13px] tabular-nums ${lootProfitTone(entry.profitRlt)}`}>
                     {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
+                    <span className="text-[12px]" title="Margin: profit ÷ spend for this order">
+                      {lootMarginSuffix(entry)}
+                    </span>
                   </p>
                   <span className={`status-pill mt-1${entry.status === "failed" ? " is-failed" : ""}`}>
                     {entry.status === "failed" ? "Failed" : "Filled"}
@@ -411,7 +416,13 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
                   <th scope="col" className="px-3 py-2 font-medium">Unit</th>
                   <th scope="col" className="px-3 py-2 font-medium">Total</th>
                   <th scope="col" className="px-3 py-2 font-medium">Target</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Profit</th>
+                  <th
+                    scope="col"
+                    className="px-3 py-2 font-medium"
+                    title="Profit in RLT at the target price, with the margin (profit ÷ spend) in parentheses"
+                  >
+                    Profit
+                  </th>
                   <th scope="col" className="px-3 py-2 font-medium max-[1439px]:hidden">Latency</th>
                   <th scope="col" className="px-3 py-2 font-medium">Status</th>
                   <th scope="col" className="px-4 py-2 font-medium max-2xl:hidden">Message</th>
@@ -458,8 +469,13 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
                     >
                       {entry.targetPrice > 0 ? fixedPrice(entry.targetPrice) : "—"}
                     </td>
-                    <td className={`px-3 py-2 ${entry.profitRlt > 0 ? "text-gold" : entry.profitRlt < 0 ? "text-danger" : "text-ink-dim"}`}>
-                      {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
+                    <td className={`px-3 py-2 ${lootProfitTone(entry.profitRlt)}`}>
+                      <p className="leading-none">
+                        {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
+                        <span className="text-[12px]" title="Margin: profit ÷ spend for this order">
+                          {lootMarginSuffix(entry)}
+                        </span>
+                      </p>
                     </td>
                     <td className="px-3 py-2 text-muted max-[1439px]:hidden">{entry.latencyMs != null ? `${Math.round(entry.latencyMs)}ms` : "—"}</td>
                     <td className="px-3 py-2">
