@@ -157,7 +157,13 @@ export function ModalShell({
       />
       <div
         ref={panelRef}
-        className={`panel modal-panel relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-none sm:rounded-none ${
+        // `overflow-clip` instead of `overflow-hidden`: `hidden` still creates a
+        // scroll container, so a focus/scroll-into-view inside the dialog could
+        // leave `.modal-panel` with a non-zero scrollTop. Toggling a field that
+        // shrinks the body then shifted every child up and left an empty strip
+        // below the footer that never reset. `clip` clips the same pixels but
+        // cannot hold a scroll offset.
+        className={`panel modal-panel relative z-10 flex max-h-[92dvh] w-full flex-col overflow-clip rounded-none sm:rounded-none ${
           size === "monitor"
             ? "sm:h-[92dvh] sm:max-w-[min(1500px,96vw)]"
             : wide
