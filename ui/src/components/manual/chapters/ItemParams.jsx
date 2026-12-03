@@ -1,6 +1,8 @@
 import { Block, Chapter, DataTable, Note, Thesis } from "../blocks.jsx";
 import { ParamCard } from "../ParamCard.jsx";
+import { ScreenshotPlate } from "../plates.jsx";
 import { ITEM_PARAMS } from "../params.js";
+import { SHOTS } from "../screenshots.js";
 
 export default function ItemParams({ tryLab }) {
   const itemId = ITEM_PARAMS.find((param) => param.id === "itemId");
@@ -17,6 +19,10 @@ export default function ItemParams({ tryLab }) {
         Pilih item yang likuid dulu. Setelah item benar, label dan warna cuma kosmetik, sedangkan active
         adalah rem per target yang bisa kamu pakai tanpa menghapus histori.
       </Thesis>
+
+      <Block title="Identitas dan saklar di kepala kartu" kicker="DI KARTU TARGET">
+        <ScreenshotPlate shot={SHOTS.cardItem} />
+      </Block>
 
       {itemId ? <ParamCard param={itemId} tryLab={tryLab} /> : null}
 

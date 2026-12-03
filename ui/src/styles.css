@@ -4446,10 +4446,27 @@
 
   /* ── annotated plates ────────────────────────────────────────────── */
   .manual-plate {
+    max-width: 860px;
     margin-block: 1.25rem;
     border: 2px solid var(--color-line);
     background: #0b0821;
     box-shadow: 6px 6px 0 #05030f;
+  }
+
+  /* A wide table keeps its native column widths; a card crop is enlarged a
+     little so its small mono labels stay readable, and a tall form is centred
+     at the prose measure instead of stretched across it. */
+  .manual-plate-wide {
+    max-width: 1000px;
+  }
+
+  .manual-plate-standard {
+    max-width: 760px;
+  }
+
+  .manual-plate-compact {
+    max-width: 480px;
+    margin-inline: auto;
   }
 
   /* A tall dialog or sidebar panel is its own plate: centred at its real
@@ -4507,10 +4524,27 @@
     text-underline-offset: 2px;
   }
 
+  .manual-plate-pan-hint {
+    display: none;
+    align-items: center;
+    gap: 0.2rem;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-faint);
+  }
+
   .manual-plate-frame {
     position: relative;
     overflow: hidden;
     background: #080617;
+  }
+
+  .manual-plate-canvas {
+    position: relative;
+    width: 100%;
   }
 
   .manual-plate-img {
@@ -4518,6 +4552,7 @@
     width: 100%;
     height: auto;
     border-bottom: 1px solid var(--color-line);
+    background: #080617;
   }
 
   .manual-plate-compact .manual-plate-img {
@@ -4552,8 +4587,8 @@
   .manual-highlight {
     position: absolute;
     z-index: 1;
-    border: 1px dashed rgb(255 210 63 / 0.75);
-    background: rgb(255 210 63 / 0.06);
+    border: 1px dashed rgb(255 210 63 / 0.5);
+    background: rgb(255 210 63 / 0.045);
     pointer-events: none;
     transition: background-color var(--motion-ui) linear, border-color var(--motion-ui) linear;
   }
@@ -4577,6 +4612,33 @@
       width: 1.3rem;
       height: 1.3rem;
       font-size: 9.5px;
+    }
+  }
+
+  /* Below the desktop layout a wide table or form would otherwise shrink its
+     13 px rows into pixels. The frame becomes a sideways viewport: the canvas
+     keeps the capture's native CSS size, pins stay glued to their percentages,
+     and the reader swipes to the column they want to inspect. */
+  @media (max-width: 767px) {
+    .manual-plate-wide .manual-plate-frame,
+    .manual-plate-standard .manual-plate-frame,
+    .manual-plate-portrait .manual-plate-frame {
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .manual-plate-wide .manual-plate-canvas,
+    .manual-plate-standard .manual-plate-canvas,
+    .manual-plate-portrait .manual-plate-canvas {
+      width: var(--plate-native-width);
+    }
+
+    .manual-plate-wide .manual-plate-pan-hint,
+    .manual-plate-standard .manual-plate-pan-hint,
+    .manual-plate-portrait .manual-plate-pan-hint {
+      display: inline-flex;
+      margin-left: auto;
     }
   }
 
@@ -4664,6 +4726,77 @@
     border: 0;
     background: transparent;
     padding-top: 0.25rem;
+  }
+
+  /* ── full-size dialog ───────────────────────────────────────────────── */
+  /* The plate already shows the crop at column width; this dialog shows the
+     same 2× capture at its native size and lets a narrow screen pan around it
+     instead of shrinking the labels into unreadable pixels. */
+  .manual-plate-dialog {
+    width: min(1120px, calc(100vw - 2rem));
+    max-width: none;
+    max-height: min(90dvh, 1100px);
+    margin: auto;
+    border: 2px solid var(--color-line-strong);
+    background: #08051c;
+    color: var(--color-ink);
+    padding: 0;
+    box-shadow: 8px 8px 0 #05030f;
+  }
+
+  .manual-plate-dialog::backdrop {
+    background: rgb(5 3 15 / 0.86);
+  }
+
+  .manual-plate-dialog-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    border-bottom: 2px solid var(--color-line);
+    background: var(--color-night-850);
+    padding: 0.4rem 0.6rem;
+  }
+
+  .manual-plate-dialog-canvas {
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: #080617;
+    max-height: calc(90dvh - 7.5rem);
+  }
+
+  .manual-plate-dialog-canvas img {
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: none;
+    max-height: none;
+  }
+
+  .manual-plate-dialog-note {
+    margin: 0;
+    border-top: 1px solid var(--color-line);
+    padding: 0.55rem 0.7rem;
+    font-size: 0.78rem;
+    line-height: 1.55;
+    color: var(--color-faint);
+  }
+
+  .manual-plate-dialog-hint {
+    display: inline-block;
+    margin-left: 0.25rem;
+    color: var(--color-info);
+  }
+
+  @media (max-width: 639px) {
+    .manual-plate-dialog {
+      width: calc(100vw - 1rem);
+      max-height: 92dvh;
+    }
+
+    .manual-plate-dialog-canvas {
+      max-height: calc(92dvh - 8rem);
+    }
   }
 
   /* ── diagrams: trace & ruler ─────────────────────────────────────── */

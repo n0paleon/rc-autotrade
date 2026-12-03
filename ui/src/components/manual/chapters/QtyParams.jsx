@@ -1,7 +1,9 @@
 import { Block, Chapter, DataTable, Thesis } from "../blocks.jsx";
 import { ParamCard } from "../ParamCard.jsx";
 import { StockRuler } from "../figures.jsx";
+import { ScreenshotPlate } from "../plates.jsx";
 import { QTY_PARAMS } from "../params.js";
+import { SHOTS } from "../screenshots.js";
 
 export default function QtyParams({ tryLab }) {
   return (
@@ -30,6 +32,10 @@ export default function QtyParams({ tryLab }) {
       />
 
       <StockRuler />
+
+      <Block title="Empat angka ukuran order di form" kicker="DI FORM EDIT TARGET">
+        <ScreenshotPlate shot={SHOTS.formQty} />
+      </Block>
 
       {QTY_PARAMS.map((param) => (
         <ParamCard key={param.id} param={param} tryLab={tryLab} />

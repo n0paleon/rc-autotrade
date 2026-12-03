@@ -1,6 +1,8 @@
 import { Block, Chapter, DataTable, Note, Thesis } from "../blocks.jsx";
 import { ParamCard } from "../ParamCard.jsx";
+import { ScreenshotPlate } from "../plates.jsx";
 import { PRICE_PARAMS } from "../params.js";
+import { SHOTS } from "../screenshots.js";
 
 export default function PriceParams({ tryLab, onNavigate }) {
   return (
@@ -27,6 +29,10 @@ export default function PriceParams({ tryLab, onNavigate }) {
           ["Menaikkan minMarketPrice", "Order baru berhenti lebih awal; lebih aman dari tren turun, lebih sedikit crash dalam."]
         ]}
       />
+
+      <Block title="Tempat angka harga diisi" kicker="DI FORM EDIT TARGET">
+        <ScreenshotPlate shot={SHOTS.formPrice} />
+      </Block>
 
       {PRICE_PARAMS.map((param) => (
         <ParamCard key={param.id} param={param} tryLab={tryLab} onNavigate={onNavigate} />
