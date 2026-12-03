@@ -10,7 +10,8 @@ import {
   formatSignedRlt,
   formatTime,
   isRecent,
-  lootMarginSuffix,
+  lootMarginText,
+  lootMarginTone,
   lootProfitTone,
   matchesLootFilter,
   shortId
@@ -391,9 +392,12 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
                 <div className="shrink-0 text-right">
                   <p className={`font-mono text-[13px] tabular-nums ${lootProfitTone(entry.profitRlt)}`}>
                     {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
-                    <span className="text-[12px]" title="Margin: profit ÷ spend for this order">
-                      {lootMarginSuffix(entry)}
-                    </span>
+                  </p>
+                  <p
+                    className={`mt-0.5 font-mono text-[12px] tabular-nums ${lootMarginTone(entry)}`}
+                    title="Margin below the target price: (target − buy) ÷ target"
+                  >
+                    {lootMarginText(entry)} <span className="text-faint">margin</span>
                   </p>
                   <span className={`status-pill mt-1${entry.status === "failed" ? " is-failed" : ""}`}>
                     {entry.status === "failed" ? "Failed" : "Filled"}
@@ -408,24 +412,31 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
             <table className="w-full min-w-[800px] border-collapse text-left font-mono text-[13px] tabular-nums">
               <thead className="sticky top-0 z-10 bg-night-900">
                 <tr className="border-b-2 border-line text-[12px] uppercase tracking-[0.08em] text-faint">
-                  <th scope="col" className="px-4 py-2 font-medium">Time</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Item</th>
-                  <th scope="col" className="px-3 py-2 font-medium" title="Quantity requested (sent to order)">Sent</th>
-                  <th scope="col" className="px-3 py-2 font-medium" title="Stock available when the signal triggered this order">Ready</th>
-                  <th scope="col" className="px-3 py-2 font-medium" title="Quantity actually obtained">Got</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Unit</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Total</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Target</th>
+                  <th scope="col" className="px-2 py-2 font-medium">Time</th>
+                  <th scope="col" className="px-2 py-2 font-medium">Item</th>
+                  <th scope="col" className="px-2 py-2 font-medium" title="Quantity requested (sent to order)">Sent</th>
+                  <th scope="col" className="px-2 py-2 font-medium" title="Stock available when the signal triggered this order">Ready</th>
+                  <th scope="col" className="px-2 py-2 font-medium" title="Quantity actually obtained">Got</th>
+                  <th scope="col" className="px-2 py-2 font-medium">Unit</th>
+                  <th scope="col" className="px-2 py-2 font-medium">Total</th>
+                  <th scope="col" className="px-2 py-2 font-medium">Target</th>
                   <th
                     scope="col"
-                    className="px-3 py-2 font-medium"
-                    title="Profit in RLT at the target price, with the margin (profit ÷ spend) in parentheses"
+                    className="px-2 py-2 font-medium"
+                    title="Profit in RLT at the target price: (target − buy) × qty"
                   >
                     Profit
                   </th>
-                  <th scope="col" className="px-3 py-2 font-medium max-[1439px]:hidden">Latency</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Status</th>
-                  <th scope="col" className="px-4 py-2 font-medium max-2xl:hidden">Message</th>
+                  <th
+                    scope="col"
+                    className="px-2 py-2 font-medium"
+                    title="Profit as a share of the target price: (target − buy) ÷ target"
+                  >
+                    Margin
+                  </th>
+                  <th scope="col" className="px-2 py-2 font-medium max-[1439px]:hidden">Latency</th>
+                  <th scope="col" className="px-2 py-2 font-medium">Status</th>
+                  <th scope="col" className="px-2 py-2 font-medium max-2xl:hidden">Message</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/40">
@@ -445,11 +456,11 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
                       }
                     }}
                   >
-                    <td className="whitespace-nowrap px-4 py-2 text-faint">{formatTime(entry.at)}</td>
-                    <td className="max-w-[180px] truncate px-3 py-2 text-ink-dim">{entry.label || shortId(entry.itemId)}</td>
-                    <td className="px-3 py-2 text-ink-dim">{formatInt(entry.requestedQty ?? entry.qty)}</td>
+                    <td className="whitespace-nowrap px-2 py-2 text-faint">{formatTime(entry.at)}</td>
+                    <td className="max-w-[180px] truncate px-2 py-2 text-ink-dim">{entry.label || shortId(entry.itemId)}</td>
+                    <td className="px-2 py-2 text-ink-dim">{formatInt(entry.requestedQty ?? entry.qty)}</td>
                     <td
-                      className={`px-3 py-2 ${entry.stockAtTrigger != null && entry.stockAtTrigger !== (entry.requestedQty ?? entry.qty) ? "font-bold text-warn" : "text-ink-dim"}`}
+                      className={`px-2 py-2 ${entry.stockAtTrigger != null && entry.stockAtTrigger !== (entry.requestedQty ?? entry.qty) ? "font-bold text-warn" : "text-ink-dim"}`}
                       title={
                         entry.stockAtTrigger == null
                           ? "Not recorded (this loot entry predates stock capture)"
@@ -460,31 +471,32 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
                     >
                       {entry.stockAtTrigger == null ? "—" : formatInt(entry.stockAtTrigger)}
                     </td>
-                    <td className="px-3 py-2 text-ink-dim">{formatInt(entry.qty)}</td>
-                    <td className="px-3 py-2 text-ink-dim">{fixedPrice(entry.unitPrice)}</td>
-                    <td className="px-3 py-2 text-ink-dim">{fixedPrice(entry.totalPrice)}</td>
+                    <td className="px-2 py-2 text-ink-dim">{formatInt(entry.qty)}</td>
+                    <td className="px-2 py-2 text-ink-dim">{fixedPrice(entry.unitPrice)}</td>
+                    <td className="px-2 py-2 text-ink-dim">{fixedPrice(entry.totalPrice)}</td>
                     <td
-                      className="px-3 py-2 text-muted"
+                      className="px-2 py-2 text-muted"
                       title="Target price in effect when this order was executed"
                     >
                       {entry.targetPrice > 0 ? fixedPrice(entry.targetPrice) : "—"}
                     </td>
-                    <td className={`px-3 py-2 ${lootProfitTone(entry.profitRlt)}`}>
-                      <p className="leading-none">
-                        {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
-                        <span className="text-[12px]" title="Margin: profit ÷ spend for this order">
-                          {lootMarginSuffix(entry)}
-                        </span>
-                      </p>
+                    <td className={`px-2 py-2 ${lootProfitTone(entry.profitRlt)}`}>
+                      {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
                     </td>
-                    <td className="px-3 py-2 text-muted max-[1439px]:hidden">{entry.latencyMs != null ? `${Math.round(entry.latencyMs)}ms` : "—"}</td>
-                    <td className="px-3 py-2">
+                    <td
+                      className={`px-2 py-2 ${lootMarginTone(entry)}`}
+                      title="Margin below the target price: (target − buy) ÷ target"
+                    >
+                      {lootMarginText(entry)}
+                    </td>
+                    <td className="px-2 py-2 text-muted max-[1439px]:hidden">{entry.latencyMs != null ? `${Math.round(entry.latencyMs)}ms` : "—"}</td>
+                    <td className="px-2 py-2">
                       <span className={`status-pill${entry.status === "failed" ? " is-failed" : ""}`}>
                         {entry.status === "failed" ? "Failed" : "Filled"}
                       </span>
                     </td>
                     <td
-                      className="max-w-[220px] truncate px-4 py-2 text-muted max-2xl:hidden"
+                      className="max-w-[220px] truncate px-2 py-2 text-muted max-2xl:hidden"
                       title={entry.status === "failed" ? entry.message || entry.note || undefined : undefined}
                     >
                       {entry.status === "failed" ? entry.message || entry.note || "failed" : "-"}

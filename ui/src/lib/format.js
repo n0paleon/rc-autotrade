@@ -512,30 +512,43 @@ export function matchesLootFilter(entry, { q = "", status = "", profit = "" } = 
 }
 
 /**
- * Margin for one loot entry: profit ÷ spend, as a percentage with one decimal.
+ * Margin for one loot entry: the profit as a share of the target value, i.e.
+ * (target − buy) ÷ target, as a percentage with one decimal.
  *
- * The report uses the same ratio (`marginPct` in `store::orders`), so a loot
- * row and the per-product report never disagree about what "margin" means.
- * A failed order spent nothing, so the ratio is undefined: the row still
- * prints a zero profit, but this returns `null` instead of inventing a 0%.
+ * This reads as "how far below the target the fill landed" and stays below
+ * 100%, unlike the report's `marginPct` (`store::orders`), which divides by
+ * spend and is therefore a return on cost. A failed order obtained nothing,
+ * so the row has no ratio and this returns `null` instead of a fake 0%.
  */
 export function lootMarginPct(entry) {
   if (!entry || entry.status === "failed") return null;
   const profit = Number(entry.profitRlt);
-  const spend = Number(entry.totalPrice);
-  if (!Number.isFinite(profit) || !Number.isFinite(spend) || spend <= 0) return null;
-  return Math.round((profit / spend) * 1000) / 10;
+  const target = Number(entry.targetPrice);
+  const qty = Number(entry.qty);
+  if (!Number.isFinite(profit) || !Number.isFinite(target) || !Number.isFinite(qty)) {
+    return null;
+  }
+  if (target <= 0 || qty <= 0) return null;
+  // target × qty is the order's value at the ceiling; profit is how much of
+  // that value the fill kept.
+  return Math.round((profit / (target * qty)) * 1000) / 10;
 }
 
 /**
- * Margin as the parenthetical suffix a loot row appends to its RLT figure:
- * " (3.0%)", or "" when there is no ratio to show (a failed order or a row
- * with no recorded spend). The leading space is part of the suffix so callers
- * can render value + suffix unconditionally.
+ * The margin readout for the loot log: "29.1%", or an em dash when the row
+ * obtained nothing or has no target price to compare against.
  */
-export function lootMarginSuffix(entry) {
+export function lootMarginText(entry) {
   const pct = lootMarginPct(entry);
-  return pct == null ? "" : ` (${pct.toFixed(1)}%)`;
+  return pct == null ? "—" : `${pct.toFixed(1)}%`;
+}
+
+/**
+ * Colour for the margin readout: the profit sign while a ratio exists, a
+ * muted dash when there is nothing to compare against.
+ */
+export function lootMarginTone(entry) {
+  return lootMarginPct(entry) == null ? "text-muted" : lootProfitTone(entry.profitRlt);
 }
 
 /**
