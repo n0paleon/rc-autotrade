@@ -74,6 +74,10 @@ pub async fn refresh_session(state: &Arc<AppState>) -> bool {
         // A refresh that happens while the feed is down must reopen it with the
         // new token; a live feed keeps its socket.
         crate::server::reconnect_gateway(state, "session refreshed", false).await;
+        // The previous token is now invalid, so an earlier balance read may
+        // have been rejected; retry with the renewed one right away instead of
+        // waiting for the next five-minute tick.
+        super::balance::spawn_balance_refresh_after_session_change(state, "session");
     }
     changed
 }

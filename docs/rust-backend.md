@@ -98,6 +98,8 @@ Rollercoin session — two of either will duplicate orders.
 | --- | --- | --- |
 | `GET /api/health` | ✅ | unauthenticated, same shape |
 | `GET /api/state` | ✅ | full snapshot: gateway, session, latency, keepalive, system, configs, pending. `?compact=1` caps each target's price series to the newest 180 points **before** it is serialised; the UI uses this for boot and the control socket uses the same bounded form for hello/resync, then backfills from `/api/price-history`. A non-compact request still returns the complete series for API consumers and is the only endpoint that serialises it. |
+| `GET /api/balance` | ➕ | Rust-only: memory-only RLT wallet snapshot (`available`, `rltRaw`, `rlt`, `fetchedAt`, `fetching`, `lastError`) read from `GET /api/profile/static-user-profile-data` at startup and every five minutes. Every confirmed fill debits the exact charged micro-RLT immediately; the value is never persisted. |
+| `POST /api/balance/refresh` | ➕ | Rust-only: force an immediate profile balance read for the linked session and return the updated snapshot. |
 | `GET /api/configs` | ✅ | `runtime` is filled by the engine once a target has seen a frame or a cached snapshot. Each price series is capped to its newest 180 points like the compact state snapshot; `?full=1` returns the complete series. |
 | `PUT /api/configs` | ✅ | same 422 `fields` map, bulk enrichment runs after the reply |
 | `POST /api/configs` | ✅ | 201 + label auto-enriched before the reply (1.5 s budget) |

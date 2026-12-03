@@ -109,3 +109,14 @@ pub struct ItemInfoResult {
     pub data: Option<Value>,
     pub error: Option<String>,
 }
+
+/// One profile balance read. `rlt_raw` is the upstream's integer micro-RLT
+/// amount (`data.balances.rlt`), which is the precision the deck needs.
+#[derive(Debug, Clone, Default)]
+pub struct BalanceResult {
+    pub ok: bool,
+    pub status: u16,
+    pub rlt_raw: Option<i64>,
+    pub error: Option<String>,
+    pub unauthorized: bool,
+}

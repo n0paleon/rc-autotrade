@@ -14,6 +14,7 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use rollercoin_worker::api::ApiClient;
 use rollercoin_worker::config::Config;
@@ -57,7 +58,10 @@ fn config(data_dir: std::path::PathBuf, ws_url: String, api_base: String) -> Con
     }
 }
 
-async fn ws_feed(mut socket: WebSocket) {
+async fn ws_feed(mut socket: WebSocket, start: Arc<Notify>) {
+    // Let the test observe the startup wallet sync before the first market
+    // frame can spawn an order; the fill has to land after the balance exists.
+    start.notified().await;
     let market = json!({
         "cmd": "marketplace_orders_update",
         "value": {
@@ -110,23 +114,38 @@ async fn purchase(
     Json(json!({ "success": true, "data": { "usersPurchaseOrder": ORDER_ID } }))
 }
 
-async fn ws_handler(ws: WebSocketUpgrade) -> axum::response::Response {
-    ws.on_upgrade(ws_feed)
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(start): State<Arc<Notify>>,
+) -> axum::response::Response {
+    ws.on_upgrade(move |socket| ws_feed(socket, start))
 }
 
-async fn spawn_feed() -> String {
-    let app = Router::new().route("/ws", get(ws_handler));
+async fn spawn_feed() -> (String, Arc<Notify>) {
+    let start = Arc::new(Notify::new());
+    let app = Router::new()
+        .route("/ws", get(ws_handler))
+        .with_state(start.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    format!("ws://{address}/ws")
+    (format!("ws://{address}/ws"), start)
 }
 
 async fn spawn_api(calls: Arc<AtomicUsize>) -> String {
     let app = Router::new()
         .route("/api/marketplace/purchase-item", post(purchase))
+        .route(
+            "/api/profile/static-user-profile-data",
+            get(|| async {
+                Json(json!({
+                    "success": true,
+                    "data": { "balances": { "rlt": 1_000_000_000_i64 } }
+                }))
+            }),
+        )
         .with_state(calls);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -150,7 +169,7 @@ async fn wait_for<F: Fn() -> bool>(label: &str, predicate: F) -> bool {
 #[tokio::test]
 async fn feed_to_fill_round_trip() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let ws_url = spawn_feed().await;
+    let (ws_url, feed_start) = spawn_feed().await;
     let api_base = spawn_api(calls.clone()).await;
     let dir = temp_dir();
 
@@ -220,6 +239,18 @@ async fn feed_to_fill_round_trip() {
 
     let worker = Worker::start(state.clone());
 
+    // The startup sync must publish the account's 1000 RLT before any fill is
+    // allowed to change it.
+    assert!(
+        wait_for("startup wallet sync", {
+            let state = state.clone();
+            move || state.balance.snapshot().available
+        })
+        .await,
+        "the worker did not fetch the wallet at startup"
+    );
+    feed_start.notify_one();
+
     let saw_order_sent = {
         let state = state.clone();
         wait_for("order sent", move || {
@@ -239,6 +270,17 @@ async fn feed_to_fill_round_trip() {
     };
     assert!(saw_fill, "fill never reached the loot log");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "purchase called once");
+
+    // Every confirmed fill debits the exact charged amount immediately:
+    // 10 × 90 000 micro-RLT = 900 000, leaving 999.1 RLT.
+    assert!(
+        wait_for("wallet debit", {
+            let state = state.clone();
+            move || state.balance.snapshot().rlt_raw == Some(1_000_000_000 - 900_000)
+        })
+        .await,
+        "the confirmed fill did not debit the wallet"
+    );
 
     {
         let store = state.store.lock().unwrap();
@@ -319,6 +361,7 @@ async fn feed_to_fill_round_trip() {
         "every market frame must land in the activity buckets, got {counted}"
     );
     assert!(snapshot["pending"].as_array().unwrap().is_empty());
+    assert_eq!(snapshot["balance"]["rltRaw"], 999_100_000_i64);
     assert_eq!(snapshot["keepalive"]["enabled"], true);
     assert_eq!(snapshot["keepalive"]["running"], true);
     assert_eq!(snapshot["system"]["db"]["instrumented"], true);

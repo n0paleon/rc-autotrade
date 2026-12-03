@@ -12,6 +12,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::api::ApiClient;
+use crate::balance::BalanceService;
 use crate::clock::now_ms;
 use crate::config::Config;
 use crate::engine::{Engine, MarketTick};
@@ -28,6 +29,7 @@ use crate::system::SystemMonitor;
 mod analytics;
 mod auth;
 mod backup;
+mod balance;
 mod configs;
 mod error;
 mod history;
@@ -61,6 +63,8 @@ pub struct AppState {
     pub tasks: Arc<crate::tasks::TaskTracker>,
     pub api: Arc<ApiClient>,
     pub item_info: Arc<ItemInfoService>,
+    /// Memory-only RLT wallet snapshot; never persisted.
+    pub balance: Arc<BalanceService>,
     pub latency: Arc<Mutex<LatencyTracker>>,
     pub gateway: Mutex<Option<FeedHandle>>,
     pub mock: Mutex<Option<MockHandle>>,
@@ -128,6 +132,7 @@ impl AppState {
         )?);
         let (hub, _) = broadcast::channel(1_024);
         let (auth_epoch, _) = tokio::sync::watch::channel(0u64);
+        let balance = Arc::new(BalanceService::new(api.clone(), logger.clone()));
         let state = Self {
             store: Mutex::new(store),
             engine: Mutex::new(engine),
@@ -135,6 +140,7 @@ impl AppState {
             tasks: Arc::new(crate::tasks::TaskTracker::new()),
             api,
             item_info,
+            balance,
             latency,
             gateway: Mutex::new(None),
             mock: Mutex::new(None),

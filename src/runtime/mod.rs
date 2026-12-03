@@ -26,6 +26,7 @@ use crate::lock::lock;
 use crate::mock::{self, MockConfig};
 use crate::server::AppState;
 
+mod balance;
 mod frames;
 mod health;
 mod mock_seed;
@@ -35,6 +36,10 @@ mod session;
 #[cfg(test)]
 mod tests;
 
+pub use balance::{
+    refresh_balance, refresh_balance_after_session_change, spawn_balance_refresh,
+    spawn_balance_refresh_after_session_change,
+};
 pub use health::HEALTH_TICK_MS;
 pub use mock_seed::seed_mock_state;
 pub use session::refresh_session;
@@ -59,6 +64,7 @@ pub struct Worker {
     item_event_task: JoinHandle<()>,
     tick_task: JoinHandle<()>,
     market_task: JoinHandle<()>,
+    balance_task: JoinHandle<()>,
     keepalive_task: Option<JoinHandle<()>>,
     system_tasks: Vec<JoinHandle<()>>,
 }
@@ -215,6 +221,24 @@ impl Worker {
             loop {
                 interval.tick().await;
                 sample_prices(&sample_state);
+            }
+        });
+
+        // Wallet balance: one read at startup (the first interval tick is
+        // immediate) and then every five minutes. `MOCK=1` has no real account,
+        // so the loop is not started at all.
+        let balance_state = state.clone();
+        let balance_task = tokio::spawn(async move {
+            if balance_state.config.mock {
+                return;
+            }
+            let mut interval = tokio::time::interval(Duration::from_millis(
+                crate::balance::AUTO_REFRESH_MS as u64,
+            ));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                refresh_balance(&balance_state, "auto").await;
             }
         });
 
@@ -441,6 +465,7 @@ impl Worker {
             item_event_task,
             tick_task,
             market_task,
+            balance_task,
             keepalive_task,
             system_tasks,
         }
@@ -485,5 +510,6 @@ impl Worker {
         self.item_event_task.abort();
         self.tick_task.abort();
         self.market_task.abort();
+        self.balance_task.abort();
     }
 }

@@ -8,6 +8,7 @@ import {
   formatBytes,
   formatPercent,
   formatPreciseMs,
+  formatRltGrouped,
   formatSignedShortRlt,
   itemTypeLabel,
   itemTypeOf,
@@ -23,12 +24,32 @@ import {
   runtimeEffectiveStock,
   runtimeHot,
   runtimeReconciling,
+  rltParts,
   successStats,
   thresholdClass,
   trimPrice,
   utilizationClass,
   winRatePct
 } from "../src/lib/format.js";
+
+test("formatRltGrouped groups the whole part and keeps six decimals", () => {
+  // A wallet can run to thousands of RLT; the strip reads at a glance.
+  assert.equal(formatRltGrouped(1127.841753), "1,127.841753");
+  assert.equal(formatRltGrouped(6612620), "6,612,620.000000");
+  assert.equal(formatRltGrouped(0.9), "0.900000");
+  assert.equal(formatRltGrouped(-1234.5), "-1,234.500000");
+  assert.equal(formatRltGrouped(null), "0.000000");
+});
+
+test("rltParts splits the grouped figure without changing its digits", () => {
+  const parts = rltParts(1127.841753);
+  assert.deepEqual(parts, {
+    whole: "1,127",
+    fraction: ".841753",
+    text: "1,127.841753"
+  });
+  assert.equal(parts.whole + parts.fraction, formatRltGrouped(1127.841753));
+});
 
 test("decimalPlaces counts real decimal digits for form validation", () => {
   // Shared by the auto-price and market-floor fields: trailing zeros are not

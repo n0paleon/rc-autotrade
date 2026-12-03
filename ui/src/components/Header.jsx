@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./ModalShell.jsx";
 import { ModeMenu } from "./ModeMenu.jsx";
+import { WalletChip } from "./WalletChip.jsx";
 import { useNow } from "../lib/hooks.js";
 import { modeOf } from "../lib/constants.js";
 import {
@@ -206,7 +207,7 @@ function sessionSummary(session = {}, settings = {}, worker = {}, now = Date.now
   return { value, sub, width, cls, remaining };
 }
 
-export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, onSetMode, modeBusy, onReconnect, reconnecting, onMonitor, onManual }) {
+export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, onSetMode, modeBusy, onReconnect, reconnecting, onMonitor, onManual, onRefreshBalance, notify }) {
   const now = useNow(1000);
   const gateway = snapshot.gateway?.status;
   let connLabel = "LINK LOST";
@@ -254,12 +255,21 @@ export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, 
     <header className="deck-enter sticky top-0 z-40 border-b-2 border-line bg-night-950 pt-[env(safe-area-inset-top)]">
       <div className="mx-auto flex min-h-14 w-full max-w-[1600px] items-center gap-3 px-3 max-[359px]:gap-2 max-[359px]:px-2 sm:px-4 lg:px-6">
         <div className="flex min-w-0 shrink items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center border-2 border-[#05030f] bg-gold text-[#1a1000] shadow-[0_0_0_2px_var(--color-line-strong),3px_3px_0_#05030f] max-[359px]:hidden">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center border-2 border-[#05030f] bg-gold text-[#1a1000] shadow-[0_0_0_2px_var(--color-line-strong),3px_3px_0_#05030f] max-[479px]:hidden">
             <svg viewBox="0 0 16 16" className="h-5 w-5" aria-hidden="true"><use href="#i-coin" /></svg>
           </div>
-          <div className="min-w-0">
+          {/* The wordmark never wraps and never forces the row wider: once the
+              wallet chip shares the bar it is clipped from the tail ("TURU.RC"
+              → "TURU…") and the readable tail comes back as the row grows. */}
+          <div className="min-w-0 whitespace-nowrap">
             <h1 className="flex items-center gap-2 leading-none">
-              <span className="brand-wordmark text-[24px] leading-none text-ink max-[359px]:text-[20px]">TURU.RC</span>
+              {/* `whitespace-nowrap` and `overflow-hidden` belong to the
+                  utilities, not `.brand-wordmark`: its base `nowrap` is not
+                  layered, so layering them could not override it in the wrong
+                  order. */}
+              <span className="brand-wordmark max-w-full overflow-hidden whitespace-nowrap text-ellipsis text-[24px] leading-none text-ink max-[359px]:text-[20px]">
+                TURU.RC
+              </span>
               <span className="hidden border border-pink/60 bg-pink/15 px-1 py-0.5 font-mono text-[12px] font-bold text-pink xl:inline">1P</span>
               <span className="hidden truncate font-mono text-[12px] font-bold uppercase tracking-[0.08em] text-pink xl:inline">Market Sniper</span>
             </h1>
@@ -298,6 +308,18 @@ export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, 
           ) : null}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {/* The account wallet sits beside the trading mode: both answer
+              "can I buy right now?", and the chip is also its own refresh
+              control. On a phone its reading drops (the button stays, the
+              accessible name and the tooltip keep it legible). */}
+          <WalletChip
+            balance={snapshot.balance}
+            session={snapshot.session}
+            mock={Boolean(snapshot.worker?.mock)}
+            now={now}
+            onRefresh={onRefreshBalance}
+            notify={notify}
+          />
           <ModeMenu mode={mode} busy={modeBusy} onChange={onSetMode} />
           <button
             className="btn btn-ghost btn-sm hidden sm:inline-flex"
