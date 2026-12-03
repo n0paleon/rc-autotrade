@@ -132,8 +132,11 @@ test("validateAutoPriceFields matches the worker's discount and cap limits", () 
     validateAutoPriceFields({ autoPrice: true, discount: "33.555" }).autoPriceDiscountPct,
     "Use at most 2 decimals."
   );
-  // The cap is optional; when present it must be positive with ≤6 decimals.
+  // The cap is optional; 0 and an empty field both mean "no cap". A positive
+  // cap keeps the ≤6 decimals rule.
   assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: 40, cap: "" }), {});
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: 40, cap: 0 }), {});
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: 40, cap: "0" }), {});
   assert.ok(
     validateAutoPriceFields({ autoPrice: true, discount: 40, cap: -1 }).autoPriceCap
   );

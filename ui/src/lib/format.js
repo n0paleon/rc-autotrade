@@ -351,8 +351,10 @@ export function validateMinMarketPrice(value) {
   const text = String(value ?? "").trim();
   if (text === "") return null;
   const number = Number(text);
-  if (!Number.isFinite(number) || number <= 0) {
-    return "Enter a positive market price, or leave it empty.";
+  // 0 means "no floor", exactly like the empty field; a negative price is
+  // never meaningful.
+  if (!Number.isFinite(number) || number < 0) {
+    return "Enter 0 (no floor) or a positive market price, or leave it empty.";
   }
   if (decimalPlaces(text) > 6) return "Use at most 6 decimals.";
   return null;

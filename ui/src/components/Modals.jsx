@@ -591,12 +591,12 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
               type="number"
               inputMode="decimal"
               step="0.000001"
-              min="0.000001"
+              min="0"
               placeholder="No floor"
               aria-invalid={Boolean(errors.minMarketPrice)}
               aria-describedby={errors.minMarketPrice ? "target-floor-error" : undefined}
             />
-            <small>Stop buying when the tracked market level falls below this. Leave empty for no floor.</small>
+            <small>Stop buying when the tracked market level falls below this. Leave empty or 0 for no floor.</small>
             {floorHint ? (
               <small
                 className={`font-mono tabular-nums ${floorState.atFloor ? "text-warn" : "text-faint"}`}
@@ -732,12 +732,12 @@ export function TargetModal({ config, onClose, worker, notify, markupPct = 0, pr
                     type="number"
                     inputMode="decimal"
                     step="0.000001"
-                    min="0.000001"
+                    min="0"
                     placeholder="No cap"
                     aria-invalid={Boolean(errors.autoPriceCap)}
                     aria-describedby={errors.autoPriceCap ? "auto-cap-error" : undefined}
                   />
-                  <small>Never pay above this even if auto would. Leave empty for no cap.</small>
+                  <small>Never pay above this even if auto would. Leave empty or 0 for no cap.</small>
                   <FieldError id="auto-cap-error" message={errors.autoPriceCap} />
                 </label>
               </div>

@@ -276,6 +276,10 @@ pub fn validate_target(
     let mut auto_price_cap = None;
     if let Some(raw_cap) = input.get("autoPriceCap").filter(|value| !value.is_null()) {
         match to_number(raw_cap) {
+            // 0 is accepted as the explicit "no cap" spelling, matching the
+            // empty field and `null`. Keeping it an error made the form
+            // disagree with operators who type 0 the way they type "".
+            Some(0.0) => {}
             Some(cap)
                 if cap > 0.0
                     && cap <= Limits::TARGET_PRICE_MAX
@@ -286,7 +290,7 @@ pub fn validate_target(
             _ => merge_error(
                 &mut errors,
                 "autoPriceCap",
-                "Auto price cap must be greater than 0 RLT with at most 6 decimal places.",
+                "Auto price cap must be 0 (no cap) or a positive price with at most 6 decimals.",
             ),
         }
     }
@@ -296,6 +300,8 @@ pub fn validate_target(
     let mut min_market_price = None;
     if let Some(raw_floor) = input.get("minMarketPrice").filter(|value| !value.is_null()) {
         match to_number(raw_floor) {
+            // 0 means "no floor", exactly like the empty field / null.
+            Some(0.0) => {}
             Some(floor)
                 if floor > 0.0
                     && floor <= Limits::TARGET_PRICE_MAX
@@ -306,7 +312,7 @@ pub fn validate_target(
             _ => merge_error(
                 &mut errors,
                 "minMarketPrice",
-                "Minimum market price must be greater than 0 RLT with at most 6 decimal places.",
+                "Minimum market price must be 0 (no floor) or a positive price with at most 6 decimals.",
             ),
         }
     }

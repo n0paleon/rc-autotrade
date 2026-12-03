@@ -82,8 +82,15 @@ fn accepts_a_market_floor_and_clears_it_with_null() {
 
     let mut zero = valid_target();
     zero["minMarketPrice"] = json!(0);
+    // 0 is the explicit "no floor" spelling, same as null / empty.
+    assert_eq!(
+        validate_target(&zero, &[], None).unwrap().min_market_price,
+        None
+    );
+    let mut negative = valid_target();
+    negative["minMarketPrice"] = json!(-0.01);
     assert!(
-        validate_target(&zero, &[], None)
+        validate_target(&negative, &[], None)
             .unwrap_err()
             .contains_key("minMarketPrice")
     );
@@ -93,6 +100,22 @@ fn accepts_a_market_floor_and_clears_it_with_null() {
         validate_target(&decimals, &[], None)
             .unwrap_err()
             .contains_key("minMarketPrice")
+    );
+}
+
+#[test]
+fn a_zero_auto_cap_means_no_cap() {
+    let mut payload = valid_target();
+    payload["autoPrice"] = json!(true);
+    payload["autoPriceCap"] = json!(0);
+    let target = validate_target(&payload, &[], None).unwrap();
+    assert_eq!(target.auto_price_cap, None);
+
+    payload["autoPriceCap"] = json!(-1);
+    assert!(
+        validate_target(&payload, &[], None)
+            .unwrap_err()
+            .contains_key("autoPriceCap")
     );
 }
 

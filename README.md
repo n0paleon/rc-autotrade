@@ -250,7 +250,8 @@ price is enabled.
   most 2 decimals. `0` buys at the level itself; `40` buys at 60 % of it.
 - `autoPriceCap` is optional. A positive price (at most 6 decimals) that the
   derived ceiling may never exceed, so a market spike cannot lift the ceiling
-  without bound. An explicit `null` clears it. A non-positive cap is rejected.
+  without bound. An explicit `null` or `0` clears it (both mean "no cap"); a
+  negative cap is rejected.
 - The tracked level is an exponential moving average (time constant 20 s) of a
   **15 s duration-weighted median** of the best ask, with a 5 s dwell guard.
   The gain is `1 - exp(-dt / tau)`, so one constant covers both a component
@@ -299,6 +300,8 @@ under the ceiling.
 - The compared level is the **auto level** when `autoPrice` is on, and the
   **duration-weighted minute close** otherwise. It is never the raw best ask:
   a bait listing under the ceiling must not read as a market crash.
+- `0` or `null` clears the guard, exactly like leaving the field empty; a
+  negative price is rejected.
 - Buying stops **strictly below** the floor. A market exactly at the floor is
   still allowed; the deck flags it as `AT FLOOR` and the runtime field
   `atMarketFloor` becomes true there.

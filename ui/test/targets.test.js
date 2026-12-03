@@ -177,7 +177,9 @@ test("validateAutoPriceFields only constrains the enabled block", () => {
   // fine, exponent notation included.
   assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: "40", cap: null }), {});
   assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: "40", cap: "1e-3" }), {});
-  for (const cap of ["0", "-1", "abc", "1.1234567", "0.0000001"]) {
+  // 0 means "no cap" now, exactly like the empty field.
+  assert.deepEqual(validateAutoPriceFields({ autoPrice: true, discount: "40", cap: "0" }), {});
+  for (const cap of ["-1", "abc", "1.1234567", "0.0000001"]) {
     assert.ok(validateAutoPriceFields({ autoPrice: true, discount: "40", cap }).autoPriceCap);
   }
 });
@@ -223,10 +225,13 @@ test("validateMinMarketPrice mirrors the worker's floor rule", () => {
     validateMinMarketPrice("0.0000001"),
     "Use at most 6 decimals."
   );
-  for (const value of ["0", "-1", "abc", "Infinity", Number.NaN, Number.POSITIVE_INFINITY]) {
+  // 0 is the explicit "no floor" spelling and saves like the empty field.
+  assert.equal(validateMinMarketPrice("0"), null);
+  assert.equal(validateMinMarketPrice(0), null);
+  for (const value of ["-1", "abc", "Infinity", Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.equal(
       validateMinMarketPrice(value),
-      "Enter a positive market price, or leave it empty."
+      "Enter 0 (no floor) or a positive market price, or leave it empty."
     );
   }
 });

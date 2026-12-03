@@ -99,9 +99,11 @@ export function validateAutoPriceFields({ autoPrice, discount, cap } = {}) {
   const capText = cap === null || cap === undefined ? "" : String(cap).trim();
   if (capText !== "") {
     const capNumber = Number(capText);
-    if (!Number.isFinite(capNumber) || capNumber <= 0) {
-      errors.autoPriceCap = "Enter a positive ceiling, or leave it empty.";
-    } else if (decimalPlaces(capText) > 6) {
+    // 0 is the explicit "no cap" spelling, the same as the empty field. Only a
+    // negative or non-numeric value is an error.
+    if (!Number.isFinite(capNumber) || capNumber < 0) {
+      errors.autoPriceCap = "Enter 0 (no cap) or a positive ceiling, or leave it empty.";
+    } else if (capNumber > 0 && decimalPlaces(capText) > 6) {
       errors.autoPriceCap = "Use at most 6 decimals.";
     }
   }
