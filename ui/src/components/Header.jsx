@@ -26,13 +26,22 @@ const MODE_CHIP = { off: "PAUSED", shadow: "SHADOW", live: "ARMED" };
 const MODE_CHIP_CLASS = { off: "chip-paused", shadow: "chip-dry", live: "chip-armed" };
 
 /**
- * Below `sm` the header has room for the brand, the mode picker and the link
- * chip — not for six more buttons. They move into this menu instead of
- * overflowing the row (which pushed the wordmark under the mode trigger on a
- * 390px phone). Desktop keeps the direct buttons: they are one click away and
- * a phone is the only surface where the row runs out of width.
+ * Per-page-load dismissal for the desktop docs hint.
+ *
+ * Module scope survives a Header remount (reconnect, snapshot swap) but resets
+ * on a real page load, which is exactly "show on every initial load, close for
+ * the rest of this load".
  */
-function HeaderMenu({ soundOn, onSound, onReconnect, reconnecting, onMonitor, onLogout }) {
+let docsHintDismissedThisLoad = false;
+
+/**
+ * Below `sm` the header has room for the brand, the mode picker, the link chip
+ * and the menu trigger — not for six more buttons. They move into this menu
+ * instead of overflowing the row (which pushed the wordmark under the mode
+ * trigger on a 390px phone). Desktop keeps the direct buttons: they are one
+ * click away and a phone is the only surface where the row runs out of width.
+ */
+function HeaderMenu({ soundOn, onSound, onReconnect, reconnecting, onMonitor, onManual, onLogout }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
@@ -139,6 +148,10 @@ function HeaderMenu({ soundOn, onSound, onReconnect, reconnecting, onMonitor, on
                 <Icon name="i-pulse" className="h-3.5 w-3.5 shrink-0 text-signal" />
                 Monitor window
               </button>
+              <button className={itemClass} type="button" role="menuitem" onClick={() => run(onManual)}>
+                <Icon name="i-book" className="h-3.5 w-3.5 shrink-0 text-gold" />
+                Docs
+              </button>
               <button className={itemClass} type="button" role="menuitem" onClick={() => run(onSound)}>
                 <Icon name={soundOn ? "i-sound" : "i-mute"} className="h-3.5 w-3.5 shrink-0 text-gold" />
                 {soundOn ? "Mute sound" : "Enable sound"}
@@ -193,7 +206,7 @@ function sessionSummary(session = {}, settings = {}, worker = {}, now = Date.now
   return { value, sub, width, cls, remaining };
 }
 
-export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, onSetMode, modeBusy, onReconnect, reconnecting, onMonitor }) {
+export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, onSetMode, modeBusy, onReconnect, reconnecting, onMonitor, onManual }) {
   const now = useNow(1000);
   const gateway = snapshot.gateway?.status;
   let connLabel = "LINK LOST";
@@ -224,6 +237,18 @@ export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, 
   const mode = modeOf(settings);
   const trading = MODE_CHIP[mode];
   const tradingClass = `chip ${MODE_CHIP_CLASS[mode]}`;
+  const [showDocsHint, setShowDocsHint] = useState(() => !docsHintDismissedThisLoad);
+  const docsButtonRef = useRef(null);
+
+  const dismissDocsHint = () => {
+    docsHintDismissedThisLoad = true;
+    setShowDocsHint(false);
+  };
+
+  const openDocs = () => {
+    dismissDocsHint();
+    onManual();
+  };
 
   return (
     <header className="deck-enter sticky top-0 z-40 border-b-2 border-line bg-night-950 pt-[env(safe-area-inset-top)]">
@@ -235,13 +260,42 @@ export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, 
           <div className="min-w-0">
             <h1 className="flex items-center gap-2 leading-none">
               <span className="brand-wordmark text-[24px] leading-none text-ink max-[359px]:text-[20px]">TURU.RC</span>
-              <span className="hidden border border-pink/60 bg-pink/15 px-1 py-0.5 font-mono text-[12px] font-bold text-pink sm:inline">1P</span>
-              <span className="hidden truncate font-mono text-[12px] font-bold uppercase tracking-[0.08em] text-pink sm:inline">Market Sniper</span>
+              <span className="hidden border border-pink/60 bg-pink/15 px-1 py-0.5 font-mono text-[12px] font-bold text-pink xl:inline">1P</span>
+              <span className="hidden truncate font-mono text-[12px] font-bold uppercase tracking-[0.08em] text-pink xl:inline">Market Sniper</span>
             </h1>
-            <p className="mt-1 hidden font-mono text-[12px] uppercase tracking-[0.08em] text-faint sm:block">
+            <p className="mt-1 hidden font-mono text-[12px] uppercase tracking-[0.08em] text-faint lg:block">
               Arcade control deck
             </p>
           </div>
+        </div>
+        <div className="relative hidden h-8 shrink-0 items-center border-l-2 border-line pl-3 sm:flex">
+          <button
+            ref={docsButtonRef}
+            className="inline-flex h-8 items-center gap-1.5 font-mono text-[12px] font-bold uppercase tracking-[0.08em] text-gold hover:text-ink"
+            type="button"
+            onClick={openDocs}
+            title="Field manual: targets, prices and formulas"
+          >
+            <Icon name="i-book" className="h-3.5 w-3.5" />
+            Docs
+          </button>
+          {showDocsHint ? (
+            <div className="docs-hint" role="note" aria-label="Petunjuk tombol dokumentasi">
+              <p className="docs-hint-copy">Klik <b>DOCS</b> untuk membuka halaman dokumentasi.</p>
+              <button
+                className="docs-hint-close"
+                type="button"
+                onClick={() => {
+                  dismissDocsHint();
+                  docsButtonRef.current?.focus({ preventScroll: true });
+                }}
+                aria-label="Tutup petunjuk dokumentasi"
+                title="Tutup petunjuk"
+              >
+                <Icon name="i-x" className="h-2.5 w-2.5" />
+              </button>
+            </div>
+          ) : null}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
           <ModeMenu mode={mode} busy={modeBusy} onChange={onSetMode} />
@@ -256,16 +310,16 @@ export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, 
             title="Reconnect the market feed"
           >
             <Icon name="i-refresh" className="h-3 w-3" />
-            <span className="hidden sm:inline">{reconnecting ? "Reconnecting…" : "Reconnect"}</span>
+            <span className="hidden lg:inline">{reconnecting ? "Reconnecting…" : "Reconnect"}</span>
           </button>
-          <span id="trading-state" className={`${tradingClass} hidden sm:inline-flex`}>
+          <span id="trading-state" className={`${tradingClass} hidden lg:inline-flex`}>
             <span className="led led-pulse" />{trading}
           </span>
           <span id="conn-chip" className={`chip ${connClass}`} title={snapshot.gateway?.lastError || "Control-plane link status"}>
             <span className="led" />{connLabel}
           </span>
           <button
-            className="hidden items-center gap-1 font-mono text-[12px] text-info hover:text-ink md:inline-flex"
+            className="hidden items-center gap-1 font-mono text-[12px] text-info hover:text-ink lg:inline-flex"
             type="button"
             title="Open the monitor window — order benchmark, latency and system"
             aria-label={`Open monitor window, current upstream latency ${latency != null ? `${latency} milliseconds` : "unknown"}`}
@@ -306,6 +360,7 @@ export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, 
             onReconnect={onReconnect}
             reconnecting={reconnecting}
             onMonitor={onMonitor}
+            onManual={openDocs}
             onLogout={onLogout}
           />
         </div>

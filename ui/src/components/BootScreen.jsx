@@ -3,7 +3,7 @@ import { Icon } from "./ModalShell.jsx";
 import { sound } from "../lib/sound.js";
 import { URL_KEY, isRemembered, readStoredToken } from "../useWorker.js";
 
-export function BootScreen({ onLogin, busy, error }) {
+export function BootScreen({ onLogin, busy, error, onManual }) {
   const [url, setUrl] = useState(() => localStorage.getItem(URL_KEY) || window.location.origin);
   const [token, setToken] = useState(readStoredToken);
   const [remember, setRemember] = useState(isRemembered);
@@ -127,6 +127,10 @@ export function BootScreen({ onLogin, busy, error }) {
             ) : null}
             <button className="btn btn-primary btn-lg btn-block" type="submit" disabled={busy} data-busy={busy ? "true" : undefined} aria-busy={busy}>
               {busy ? "Connecting…" : <>Press start <Icon name="i-play" className="h-3.5 w-3.5" /></>}
+            </button>
+            <button className="btn btn-sm btn-block" type="button" onClick={onManual}>
+              <Icon name="i-book" className="h-3.5 w-3.5 text-gold" />
+              First time? Open the field manual
             </button>
           </form>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-line bg-night-950/50 px-4 py-2.5 font-mono text-[12px] uppercase tracking-[0.08em] text-faint">
