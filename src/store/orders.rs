@@ -31,7 +31,50 @@ pub(crate) fn history_count(conn: &Connection) -> Result<i64, String> {
         .map_err(|e| format!("could not count the loot log: {e}"))
 }
 
-/// One page of the permanent loot log, newest first.
+/// SQL expression for every published sort column.
+///
+/// This is the only place a column name is interpolated into SQL, and the key
+/// comes from the deck only after the handler checked it against
+/// `filter::LOG_SCHEMA.sort`. An unknown key falls back to the natural order
+/// instead of reaching the statement. `marginPct` repeats
+/// `filter::log::margin_pct` exactly so a rule and a sort agree on which rows
+/// have a margin.
+pub(super) const SORT_SQL: &[(&str, &str)] = &[
+    ("at", "at"),
+    ("label", "label COLLATE NOCASE"),
+    ("status", "status"),
+    ("requestedQty", "requested_qty"),
+    ("stockAtTrigger", "stock_at_trigger"),
+    ("qty", "qty"),
+    ("unitPrice", "unit_price"),
+    ("totalPrice", "total_price"),
+    ("targetPrice", "target_price"),
+    ("profitRlt", "profit_rlt"),
+    (
+        "marginPct",
+        "CASE WHEN status <> 'failed' AND target_price > 0 AND qty > 0 \
+         THEN (profit_rlt / (target_price * qty)) * 100 END",
+    ),
+    ("latencyMs", "latency_ms"),
+];
+
+pub(super) fn sort_expression(key: &str) -> Option<&'static str> {
+    SORT_SQL
+        .iter()
+        .find(|(candidate, _)| *candidate == key)
+        .map(|(_, expression)| *expression)
+}
+
+/// One page of the permanent loot log.
+///
+/// Without a rule this is the familiar SQL page: newest first (or by the
+/// requested column), with the cached row count for a plain query. With a rule
+/// every row that passed the SQL filters is evaluated, which is the only way to
+/// filter the *whole* permanent log rather than the forty rows the deck has
+/// paged in. A rule therefore switches paging from the `(at, id)` cursor to
+/// `offset` paging: a cursor says "rows older than X", but a match may sort
+/// after rows that are not matches, so "older than the last loaded match" is
+/// not a valid resume point for an arbitrary sort.
 pub(crate) fn history_page(conn: &Connection, query: HistoryQuery) -> Result<HistoryPage, String> {
     let term = query.q.trim().chars().take(64).collect::<String>();
     let like = if term.is_empty() {
@@ -54,109 +97,135 @@ pub(crate) fn history_page(conn: &Connection, query: HistoryQuery) -> Result<His
         .unwrap_or(LOOT_LOG_PAGE_SIZE)
         .clamp(1, LOOT_LOG_MAX_PAGE_SIZE);
     let unfiltered = term.is_empty() && status.is_empty() && profit.is_empty();
+    let skip = query.offset.max(0);
 
-    let cursor = query.before_at > 0 && !query.before_id.is_empty();
-    let skip = if cursor { 0 } else { query.offset.max(0) };
+    let cursor = query.filter.is_none()
+        && query.sort.is_none()
+        && query.before_at > 0
+        && !query.before_id.is_empty();
+    let offset = if cursor { 0 } else { skip };
+
+    let sort_sql = query.sort.as_deref().and_then(sort_expression);
+    let direction = query.sort_dir.unwrap_or(crate::filter::SortDir::Desc);
+    let order_by = match sort_sql {
+        Some(expression) => format!(
+            "(({expression}) IS NULL) ASC, ({expression}) {}, at DESC, id DESC",
+            direction.as_str()
+        ),
+        None => "at DESC, id DESC".to_string(),
+    };
 
     // `(?3 = 'positive' AND profit_rlt > 0) OR (?3 = 'negative' AND profit_rlt < 0)
     //  OR ?3 = ''` — empty means no profit filter.
     let profit_clause = "((?3 = '' OR (?3 = 'positive' AND profit_rlt > 0) OR (?3 = 'negative' AND profit_rlt < 0)))";
-    let (sql, bindings): (String, Vec<Box<dyn rusqlite::ToSql>>) = if cursor {
-        (
-            format!(
-                "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
-                        target_price, profit_rlt, status, at, latency_ms,
-                        note, message
-                 FROM orders
-                 WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
-                   AND (?2 = '' OR status = ?2)
-                   AND {profit_clause}
-                   AND (at < ?4 OR (at = ?4 AND id < ?5))
-                 ORDER BY at DESC, id DESC LIMIT ?6"
-            ),
-            vec![
-                Box::new(like),
-                Box::new(status),
-                Box::new(profit),
-                Box::new(query.before_at),
-                Box::new(query.before_id),
-                Box::new((page_size + 1) as i64),
-            ],
-        )
-    } else {
-        (
-            format!(
-                "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
-                        target_price, profit_rlt, status, at, latency_ms,
-                        note, message
-                 FROM orders
-                 WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
-                   AND (?2 = '' OR status = ?2)
-                   AND {profit_clause}
-                 ORDER BY at DESC, id DESC LIMIT ?4 OFFSET ?5"
-            ),
-            vec![
-                Box::new(like),
-                Box::new(status),
-                Box::new(profit),
-                Box::new((page_size + 1) as i64),
-                Box::new(skip),
-            ],
-        )
-    };
+    let mut sql = format!(
+        "SELECT id, order_id, item_id, label, qty, requested_qty, stock_at_trigger, unit_price, total_price,
+                target_price, profit_rlt, status, at, latency_ms,
+                note, message
+         FROM orders
+         WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
+           AND (?2 = '' OR status = ?2)
+           AND {profit_clause}"
+    );
+    let mut bindings: Vec<Box<dyn rusqlite::ToSql>> =
+        vec![Box::new(like), Box::new(status), Box::new(profit)];
+    if cursor {
+        sql.push_str(" AND (at < ?4 OR (at = ?4 AND id < ?5))");
+        bindings.push(Box::new(query.before_at));
+        bindings.push(Box::new(query.before_id.clone()));
+    }
+    sql.push_str(&format!(" ORDER BY {order_by}"));
+    if query.filter.is_none() {
+        if cursor {
+            sql.push_str(" LIMIT ?6");
+            bindings.push(Box::new((page_size + 1) as i64));
+        } else {
+            sql.push_str(" LIMIT ?4 OFFSET ?5");
+            bindings.push(Box::new((page_size + 1) as i64));
+            bindings.push(Box::new(offset));
+        }
+    }
 
     let mut statement = conn
         .prepare(&sql)
         .map_err(|e| format!("could not prepare history page: {e}"))?;
-    let rows: Vec<OrderEntry> = {
-        let refs: Vec<&dyn rusqlite::ToSql> = bindings.iter().map(|b| b.as_ref()).collect();
-        let mapped = statement
-            .query_map(refs.as_slice(), row_to_entry_lite)
-            .map_err(|e| format!("could not query history: {e}"))?;
-        mapped
+    let refs: Vec<&dyn rusqlite::ToSql> = bindings.iter().map(|b| b.as_ref()).collect();
+    let mapped = statement
+        .query_map(refs.as_slice(), row_to_entry_lite)
+        .map_err(|e| format!("could not query history: {e}"))?;
+
+    let Some(program) = query.filter.as_ref() else {
+        let rows: Vec<OrderEntry> = mapped
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("could not decode history: {e}"))?
+            .map_err(|e| format!("could not decode history: {e}"))?;
+        let total: i64 = match (unfiltered, query.total_hint) {
+            // The handler keeps an up-to-date row count, so a plain page does
+            // not pay for a full-index COUNT.
+            (true, Some(hint)) => hint,
+            _ => conn
+                .query_row(
+                    "SELECT COUNT(*) FROM orders
+                     WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
+                       AND (?2 = '' OR status = ?2)
+                       AND (?3 = '' OR (?3 = 'positive' AND profit_rlt > 0)
+                            OR (?3 = 'negative' AND profit_rlt < 0))",
+                    params![
+                        if term.is_empty() {
+                            String::new()
+                        } else {
+                            format!("%{}%", escape_like(&term))
+                        },
+                        if query.status == "filled" || query.status == "failed" {
+                            query.status
+                        } else {
+                            String::new()
+                        },
+                        if query.profit == "positive" || query.profit == "negative" {
+                            query.profit
+                        } else {
+                            String::new()
+                        }
+                    ],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0),
+        };
+        let has_more = rows.len() > page_size;
+        return Ok(HistoryPage {
+            entries: rows.into_iter().take(page_size).collect(),
+            total,
+            limit: page_size,
+            offset,
+            has_more,
+        });
     };
 
-    let total: i64 = match (unfiltered, query.total_hint) {
-        // The handler keeps an up-to-date row count, so a plain page does not
-        // pay for a full-index COUNT.
-        (true, Some(hint)) => hint,
-        _ => conn
-            .query_row(
-                "SELECT COUNT(*) FROM orders
-             WHERE (?1 = '' OR label LIKE ?1 ESCAPE '\\' OR item_id LIKE ?1 ESCAPE '\\')
-               AND (?2 = '' OR status = ?2)
-               AND (?3 = '' OR (?3 = 'positive' AND profit_rlt > 0)
-                    OR (?3 = 'negative' AND profit_rlt < 0))",
-                params![
-                    if term.is_empty() {
-                        String::new()
-                    } else {
-                        format!("%{}%", escape_like(&term))
-                    },
-                    if query.status == "filled" || query.status == "failed" {
-                        query.status
-                    } else {
-                        String::new()
-                    },
-                    if query.profit == "positive" || query.profit == "negative" {
-                        query.profit
-                    } else {
-                        String::new()
-                    }
-                ],
-                |row| row.get(0),
-            )
-            .unwrap_or(0),
-    };
-
-    let has_more = rows.len() > page_size;
+    // One `now` for the whole page: `now()` and `ageMs` must agree row to row,
+    // and the count is taken over exactly the snapshot the page was cut from.
+    let now = now_ms();
+    let evaluator = program.evaluator(now);
+    let mut matched = 0i64;
+    let mut page: Vec<OrderEntry> = Vec::with_capacity(page_size);
+    for row in mapped {
+        let entry = row.map_err(|e| format!("could not decode history: {e}"))?;
+        if !evaluator.matches(&entry) {
+            continue;
+        }
+        matched += 1;
+        if matched <= offset {
+            continue;
+        }
+        if page.len() < page_size {
+            page.push(entry);
+        }
+    }
+    let total = matched;
+    let has_more = total > offset + page.len() as i64;
     Ok(HistoryPage {
-        entries: rows.into_iter().take(page_size).collect(),
+        entries: page,
         total,
         limit: page_size,
-        offset: skip,
+        offset,
         has_more,
     })
 }

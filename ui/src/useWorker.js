@@ -692,6 +692,15 @@ export function useWorker({ notify }) {
             return { ...previous, settings };
           });
           break;
+        case "filters":
+          // Saved table rules. Another tab may have changed one; the rule bars
+          // adopt the new value, and a reload reads it from the snapshot.
+          if (data && typeof data === "object") {
+            setSnapshot((previous) =>
+              previous ? { ...previous, filters: data } : previous
+            );
+          }
+          break;
         case "configs":
           nextMutationVersion(statsMutationVersions, "reset");
           if (Array.isArray(data)) {
@@ -814,6 +823,23 @@ export function useWorker({ notify }) {
   }, []);
 
   const request = useCallback((path, options) => clientRef.current.request(path, options), []);
+  /**
+   * Saves one table's rule + sort on the worker and mirrors the echoed map
+   * straight into the snapshot, so every rule bar (and the next reload) sees
+   * the same saved view even before the socket broadcast arrives.
+   */
+  const setTableFilter = useCallback(async (table, filter) => {
+    const result = await clientRef.current.request(
+      `/api/filters/${encodeURIComponent(table)}`,
+      { method: "PUT", body: filter }
+    );
+    if (result?.filters) {
+      setSnapshot((previous) =>
+        previous ? { ...previous, filters: result.filters } : previous
+      );
+    }
+    return result;
+  }, []);
   const requestText = useCallback((path, options) => clientRef.current.requestText(path, options), []);
   const requestBlob = useCallback((path, options) => clientRef.current.requestBlob(path, options), []);
   const resync = useCallback(() => clientRef.current?.resync(), []);
@@ -1355,6 +1381,7 @@ export function useWorker({ notify }) {
     logout,
     request,
     resync,
+    setTableFilter,
     watchItem,
     unwatchItem,
     getConnection,

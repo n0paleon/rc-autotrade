@@ -32,6 +32,7 @@ mod backup;
 mod balance;
 mod configs;
 mod error;
+mod filters;
 mod history;
 mod item_info;
 mod router;

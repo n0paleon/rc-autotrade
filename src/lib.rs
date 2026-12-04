@@ -19,6 +19,7 @@ pub mod dns_probe;
 pub mod engine;
 pub mod events;
 pub mod feed;
+pub mod filter;
 pub mod gateway;
 pub mod item_activity;
 pub mod item_info;

@@ -401,10 +401,18 @@ function Dashboard({ worker, notify, toasts, dismissToast, onManual }) {
               onMonitor={openMonitor}
               recentAvg={recentAvg}
               recentOrders={recentOrders}
+              tableFilters={snapshot.filters}
+              filterSchema={snapshot.filterSchema}
+              setTableFilter={worker.setTableFilter}
             />
           </div>
           <div className={`min-w-0 lg:contents ${screen === "report" ? "" : "max-lg:absolute max-lg:inset-x-0 max-lg:h-0 max-lg:overflow-hidden max-lg:invisible"}`}>
-            <MemoReportPanel report={snapshot.report} notify={notify} />
+            <MemoReportPanel
+              report={snapshot.report}
+              notify={notify}
+              tableFilters={snapshot.filters}
+              setTableFilter={worker.setTableFilter}
+            />
           </div>
           <div className={`min-w-0 lg:contents ${screen === "fleet" ? "" : "max-lg:absolute max-lg:inset-x-0 max-lg:h-0 max-lg:overflow-hidden max-lg:invisible"}`}>
             <MemoTargetsPanel
@@ -422,6 +430,8 @@ function Dashboard({ worker, notify, toasts, dismissToast, onManual }) {
               onToggle={toggleTarget}
               notify={notify}
               request={worker.request}
+              tableFilters={snapshot.filters}
+              setTableFilter={worker.setTableFilter}
             />
           </div>
           <div className={`min-w-0 lg:contents ${screen === "log" ? "" : "max-lg:absolute max-lg:inset-x-0 max-lg:h-0 max-lg:overflow-hidden max-lg:invisible"}`}>

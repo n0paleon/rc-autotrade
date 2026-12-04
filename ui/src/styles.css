@@ -3274,6 +3274,182 @@
     }
   }
 
+  /* ── table rules and sorting ───────────────────────────────────────
+     The rule strip is shared by the loot log, the profit report and the
+     target fleet. It lives inside the panel body, not the header: a saved
+     rule is part of the view, not chrome. The editor and its short reference
+     open in a modal, so the table never gives up a row while editing. */
+  .rule-strip {
+    @apply flex shrink-0 flex-wrap items-center gap-2 border-b-2 border-line px-4 py-1;
+    background: color-mix(in srgb, var(--color-night-900) 70%, transparent);
+  }
+
+  .rule-strip[data-active="true"] {
+    border-bottom-color: var(--color-line-strong);
+  }
+
+  .rule-strip.is-invalid {
+    border-bottom-color: var(--color-danger);
+  }
+
+  .rule-open {
+    @apply flex min-w-0 flex-1 items-center gap-2 bg-transparent p-0 text-left;
+    color: var(--color-ink-dim);
+  }
+
+  .rule-open:hover {
+    color: var(--color-ink);
+  }
+
+  .rule-summary {
+    @apply min-w-0 truncate font-mono text-[11px] text-ink;
+    letter-spacing: 0.01em;
+  }
+
+  .rule-empty {
+    @apply font-mono text-[11px] uppercase tracking-[0.16em] text-faint;
+  }
+
+  .rule-open-icon {
+    @apply shrink-0 text-faint;
+  }
+
+  .rule-strip-actions {
+    @apply ml-auto flex shrink-0 items-center gap-1.5;
+  }
+
+  .rule-strip .filter-count {
+    @apply h-5 px-1.5 text-[10px];
+    box-shadow: 1px 1px 0 #05030f;
+  }
+
+  .filter-bar-label {
+    @apply shrink-0 font-mono text-[11px] font-bold lowercase tracking-[0.16em] text-violet;
+  }
+
+  .rule-input {
+    @apply min-w-0 grow font-mono text-meta;
+    letter-spacing: 0.01em;
+  }
+
+  /* Rules are code, not a search box: a multiline editor that wraps long lines.
+     Enter is a line break; Ctrl/Cmd+Enter applies. */
+  .rule-textarea {
+    @apply max-h-[50dvh] min-h-48 w-full font-mono leading-relaxed;
+    white-space: pre-wrap;
+  }
+
+  .rule-editor-hint {
+    @apply font-mono text-[11px] tracking-[0.04em] text-faint;
+  }
+
+  .rule-editor-hint[data-over="true"] {
+    @apply text-danger;
+  }
+
+  .rule-input[aria-invalid="true"] {
+    box-shadow:
+      inset 2px 2px 0 rgb(0 0 0 / 0.55),
+      0 0 0 2px var(--color-danger);
+  }
+
+  .filter-count {
+    @apply inline-flex h-7 items-center whitespace-nowrap border-2 border-[#05030f] bg-night-850 px-2 font-mono text-[12px] font-bold uppercase tracking-[0.06em] text-ink-dim;
+    box-shadow: 2px 2px 0 #05030f;
+  }
+
+  .filter-count[data-active="true"] {
+    @apply text-ink;
+    background: color-mix(in srgb, var(--color-violet) 32%, var(--color-night-850));
+  }
+
+  .filter-error {
+    @apply mt-0.5 w-full font-sans text-[12px] leading-snug text-danger;
+  }
+
+  .filter-example {
+    @apply block w-full border-2 border-line bg-night-950 px-2.5 py-1.5 text-left font-mono text-[12px] text-ink-dim transition-colors;
+  }
+
+  .filter-example:hover {
+    @apply border-gold text-gold;
+  }
+
+  .rule-fields-table {
+    @apply w-full border-collapse text-left font-mono text-[12px];
+  }
+
+  .rule-fields-table thead tr {
+    @apply border-b-2 border-line;
+  }
+
+  .rule-fields-table th {
+    @apply px-2 py-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-faint;
+  }
+
+  .rule-fields-table td {
+    @apply border-b border-line/40 px-2 py-1.5 align-top;
+  }
+
+  .sort-header {
+    @apply inline-flex items-center gap-1 whitespace-nowrap transition-colors;
+  }
+
+  .sort-header:hover {
+    @apply text-ink;
+  }
+
+  .sort-header-icon {
+    @apply h-2 w-2 text-faint opacity-0 transition-opacity;
+  }
+
+  .sort-header:hover .sort-header-icon,
+  .sort-header:focus-visible .sort-header-icon {
+    opacity: 1;
+  }
+
+  .sort-header-icon.is-active {
+    @apply text-info opacity-100;
+  }
+
+  .sort-picker {
+    @apply flex items-center gap-1.5;
+  }
+
+  .sort-picker-label {
+    @apply font-mono text-[11px] uppercase tracking-[0.1em] text-faint;
+  }
+
+  .sort-select {
+    @apply w-auto min-w-0 px-2 font-mono text-[12px];
+  }
+
+  /* On a phone the field takes its own row, the actions and the error line
+     follow. The sort picker keeps a real thumb target. */
+  @media (max-width: 639px) {
+    .rule-strip {
+      @apply px-3;
+    }
+
+    /* On a phone the summary/count and the (always visible) sort picker cannot
+       share one row without the picker painting over the count. Put the picker
+       on its own line; the strip is still shorter than the old editor row. */
+    .rule-strip-actions {
+      @apply ml-0 w-full;
+      justify-content: flex-end;
+    }
+
+    /* The "fx" prefix is chrome; the summary and count are what matter on a
+       narrow strip. */
+    .filter-bar-label {
+      display: none;
+    }
+
+    .sort-picker-label {
+      display: none;
+    }
+  }
+
   /* ── input-mode sizing ──────────────────────────────────────────────
      Dense controls are for cursors. A finger needs a real target and a
      form field needs 16px type, or iOS zooms the whole viewport on focus.

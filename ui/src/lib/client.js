@@ -1,9 +1,13 @@
 export class ApiError extends Error {
-  constructor(message, { status = 0, fields = {} } = {}) {
+  constructor(message, { status = 0, fields = {}, kind = null, position = null } = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.fields = fields;
+    // Rule validation carries the failing character so the filter bar can
+    // point at it; `fields.expression` alone would lose that column.
+    this.kind = kind;
+    this.position = position;
   }
 }
 
@@ -93,7 +97,9 @@ async function rawRequest(
       }
       throw new ApiError(data.error || `Request failed (HTTP ${response.status}).`, {
         status: response.status,
-        fields: data.fields || {}
+        fields: data.fields || {},
+        kind: data.kind ?? null,
+        position: Number.isFinite(data.position) ? data.position : null
       });
     }
     if (responseType === "blob") return await response.blob();

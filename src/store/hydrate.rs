@@ -166,6 +166,7 @@ impl Store {
         if let Some(value) = self.get_meta("report_since")? {
             state.report_since = value.parse().unwrap_or(state.report_since);
         }
+        state.filters = self.read_table_filters()?;
 
         state.updated_at = now_ms();
         self.state = state;

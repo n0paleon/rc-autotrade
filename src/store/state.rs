@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::clock::now_ms;
 use crate::constants::{EVENT_BUCKET_MS, ITEM_EVENT_BUCKET_MS};
+use crate::filter::TableFilter;
 use crate::model::{OrderEntry, Product, Session, Settings, Stats, Target};
 
 #[derive(Debug, Clone)]
@@ -17,6 +18,12 @@ pub struct State {
     pub report_since: i64,
     pub report: BTreeMap<String, Product>,
     pub history: Vec<OrderEntry>,
+    /// Saved rule and sort per table, keyed by the table id used on the wire
+    /// (`order-log`, `target-fleet`, `profit-by-product`).
+    ///
+    /// Kept in memory so the state snapshot can ship it without touching SQLite,
+    /// and written through on every save so a restart restores it.
+    pub filters: BTreeMap<String, TableFilter>,
     /// Rows in the `orders` table.
     ///
     /// Maintained in memory instead of counted on every page: the loot log is
@@ -50,6 +57,7 @@ impl State {
             report_since: now,
             report: BTreeMap::new(),
             history: Vec::new(),
+            filters: BTreeMap::new(),
             history_total: 0,
         }
     }
@@ -79,6 +87,13 @@ pub struct HistoryQuery {
     /// Cached row count for an unfiltered query. When present and no filter is
     /// active, `history_page` skips its `COUNT(*)` and reports this instead.
     pub total_hint: Option<i64>,
+    /// Compiled rule. When present, the page is found by evaluating the rule on
+    /// every row after the SQL filters, so `total` counts matches and
+    /// `before_at`/`before_id` paging is replaced by `offset` paging.
+    pub filter: Option<std::sync::Arc<crate::filter::Program>>,
+    /// Server-side sort column key, one of `crate::filter::LOG_SCHEMA.sort`.
+    pub sort: Option<String>,
+    pub sort_dir: Option<crate::filter::SortDir>,
 }
 
 #[derive(Debug, Clone, Default)]
