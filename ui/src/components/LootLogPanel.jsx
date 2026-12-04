@@ -2,7 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./ModalShell.jsx";
 import { LootDetailModal } from "./LootDetailModal.jsx";
 import { CollapseToggle } from "./CollapseToggle.jsx";
+import { FilterBar } from "./FilterBar.jsx";
+import { SortHeader, SortPicker } from "./SortControl.jsx";
 import { useCollapsed, useMediaQuery } from "../lib/hooks.js";
+import { useTableView } from "../lib/use-table-view.js";
+import { viewSort } from "../lib/table-view.js";
 import {
   fixedPrice,
   formatInt,
@@ -21,17 +25,131 @@ const LOOT_PAGE_SIZE = 50;
 const LOOT_MAX_ROWS = 500;
 const LOOT_SEARCH_DEBOUNCE_MS = 250;
 
-export function LootLog({ history, historyTotal, historyRevision, onReset, request, onMonitor, recentAvg, recentOrders }) {
+/** Stable empty catalogue for a snapshot from a worker that predates rules. */
+const NO_FIELDS = Object.freeze([]);
+const NO_EXAMPLES = Object.freeze([]);
+const NO_COLUMNS = Object.freeze([]);
+
+/** Shown in the rule help: the order log runs standard CEL on the worker. */
+const CEL_NOTE =
+  "Order-log rules are compiled and run as standard CEL by the worker. A comparison against a nullable field (marginPct, latencyMs, requestedQty, …) is an evaluation error, so guard it with `field != null && …` when it sits next to `||`. The worker validates the rule and returns any error here.";
+
+/**
+ * Cell renderer and header classes for the order-log columns the worker
+ * publishes. Keyed by the same column keys the sort API uses, so a header and
+ * its cell can never drift apart.
+ */
+const LOG_COLUMN_CLASS = {
+  at: "px-2 py-2 font-medium",
+  label: "px-2 py-2 font-medium",
+  requestedQty: "px-2 py-2 font-medium",
+  stockAtTrigger: "px-2 py-2 font-medium",
+  qty: "px-2 py-2 font-medium",
+  unitPrice: "px-2 py-2 font-medium",
+  totalPrice: "px-2 py-2 font-medium",
+  targetPrice: "px-2 py-2 font-medium",
+  profitRlt: "px-2 py-2 font-medium",
+  marginPct: "px-2 py-2 font-medium",
+  latencyMs: "px-2 py-2 font-medium max-[1439px]:hidden",
+  status: "px-2 py-2 font-medium"
+};
+
+const LOG_COLUMN_TITLES = {
+  requestedQty: "Quantity requested (sent to order)",
+  stockAtTrigger: "Stock available when the signal triggered this order",
+  qty: "Quantity actually obtained",
+  profitRlt: "Profit in RLT at the target price: (target − buy) × qty",
+  marginPct: "Profit as a share of the target price: (target − buy) ÷ target",
+  latencyMs: "Signal-to-fill time"
+};
+
+function LootCell({ column, entry }) {
+  switch (column.key) {
+    case "at":
+      return <td className="whitespace-nowrap px-2 py-2 text-faint">{formatTime(entry.at)}</td>;
+    case "label":
+      return (
+        <td className="max-w-[180px] truncate px-2 py-2 text-ink-dim">
+          {entry.label || shortId(entry.itemId)}
+        </td>
+      );
+    case "requestedQty":
+      return (
+        <td className="px-2 py-2 text-ink-dim">
+          {formatInt(entry.requestedQty ?? entry.qty)}
+        </td>
+      );
+    case "stockAtTrigger": {
+      const differs =
+        entry.stockAtTrigger != null && entry.stockAtTrigger !== (entry.requestedQty ?? entry.qty);
+      return (
+        <td
+          className={`px-2 py-2 ${differs ? "font-bold text-warn" : "text-ink-dim"}`}
+          title={
+            entry.stockAtTrigger == null
+              ? "Not recorded (this loot entry predates stock capture)"
+              : differs
+                ? `Ready ${formatInt(entry.stockAtTrigger)} differs from sent ${formatInt(entry.requestedQty ?? entry.qty)}`
+                : "Stock available when the signal triggered"
+          }
+        >
+          {entry.stockAtTrigger == null ? "—" : formatInt(entry.stockAtTrigger)}
+        </td>
+      );
+    }
+    case "qty":
+      return <td className="px-2 py-2 text-ink-dim">{formatInt(entry.qty)}</td>;
+    case "unitPrice":
+      return <td className="px-2 py-2 text-ink-dim">{fixedPrice(entry.unitPrice)}</td>;
+    case "totalPrice":
+      return <td className="px-2 py-2 text-ink-dim">{fixedPrice(entry.totalPrice)}</td>;
+    case "targetPrice":
+      return (
+        <td className="px-2 py-2 text-muted" title="Target price in effect when this order was executed">
+          {entry.targetPrice > 0 ? fixedPrice(entry.targetPrice) : "—"}
+        </td>
+      );
+    case "profitRlt":
+      return (
+        <td className={`px-2 py-2 ${lootProfitTone(entry.profitRlt)}`}>
+          {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
+        </td>
+      );
+    case "marginPct":
+      return (
+        <td
+          className={`px-2 py-2 ${lootMarginTone(entry)}`}
+          title="Margin below the target price: (target − buy) ÷ target"
+        >
+          {lootMarginText(entry)}
+        </td>
+      );
+    case "latencyMs":
+      return (
+        <td className="px-2 py-2 text-muted max-[1439px]:hidden">
+          {entry.latencyMs != null ? `${Math.round(entry.latencyMs)}ms` : "—"}
+        </td>
+      );
+    case "status":
+      return (
+        <td className="px-2 py-2">
+          <span className={`status-pill${entry.status === "failed" ? " is-failed" : ""}`}>
+            {entry.status === "failed" ? "Failed" : "Filled"}
+          </span>
+        </td>
+      );
+    default:
+      return <td className="px-2 py-2 text-faint">—</td>;
+  }
+}
+
+export function LootLog({ history, historyTotal, historyRevision, onReset, request, onMonitor, recentAvg, recentOrders, tableFilters, filterSchema, setTableFilter }) {
   const [collapsed, setCollapsed] = useCollapsed("loot-log");
   const panelRef = useRef(null);
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [profitFilter, setProfitFilter] = useState("");
-  // The unfiltered live view: while no filter/search is active we can prepend
-  // socket entries and keep paging from the optimistic snapshot. Any active
-  // filter forces a server query, like search does.
-  const filtered = Boolean(query || statusFilter || profitFilter);
   const [entries, setEntries] = useState([]);
   const [total, setTotal] = useState(Number(historyTotal) || 0);
   const [hasMore, setHasMore] = useState(false);
@@ -42,9 +160,36 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
   // otherwise has no reason to run again and the error state is a dead end.
   const [reloadToken, setReloadToken] = useState(0);
   const idsRef = useRef(new Set());
+  // Newest history id when the current page set was loaded. A rule is refreshed
+  // from the worker only when a newer fill arrives, not on every snapshot.
+  // `undefined` = not initialised yet (mount); `null` = initialised with an
+  // empty view, which must still accept the first new fill.
+  const latestIdRef = useRef(undefined);
   // The mobile list and the desktop table are the same data: render only the
   // one that fits, instead of mounting both and hiding one with CSS.
   const wide = useMediaQuery("(min-width: 1280px)");
+
+  const logSchema = filterSchema?.["order-log"];
+  const fields = logSchema?.fields ?? NO_FIELDS;
+  const examples = logSchema?.examples ?? NO_EXAMPLES;
+  const columns = logSchema?.sort ?? NO_COLUMNS;
+
+  const table = useTableView({
+    table: "order-log",
+    saved: tableFilters?.["order-log"],
+    fields,
+    setTableFilter,
+    // The worker owns the order-log rule language (CEL); local JS validation
+    // would reject constructs CEL accepts and accept ones CEL rejects.
+    localValidation: false
+  });
+  const rule = table.view.expression;
+  const sort = viewSort(table.view);
+  // A rule or a sort both need the permanent log, not the 50 rows the snapshot
+  // happens to hold, and both switch paging from the (at, id) cursor to offsets.
+  const offsetPaging = Boolean(rule || sort);
+  const serverQuery = Boolean(query || statusFilter || profitFilter || rule || sort);
+  const isFiltered = Boolean(query || statusFilter || profitFilter || rule);
 
   // Typing updates the box immediately; the server query is debounced so a
   // search over the permanent log is not re-run on every keystroke.
@@ -53,23 +198,26 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
     return () => clearTimeout(timer);
   }, [draft]);
 
-  // Leaving filtered mode always falls back to the newest live page.
+  // Leaving the server-backed view always falls back to the newest live page.
   useEffect(() => {
-    if (filtered) return;
+    if (serverQuery) return;
     const seed = (Array.isArray(history) ? history : []).filter(Boolean);
     idsRef.current = new Set(seed.map((entry) => entry.id));
+    latestIdRef.current = seed[0]?.id ?? null;
     setEntries(seed);
     setError("");
     setLoading(false);
     setHasMore(idsRef.current.size < (Number(historyTotal) || 0));
-  }, [filtered]);
+  }, [serverQuery]);
 
   // A reset or backup restore replaces the permanent history. Re-seed this
   // locally paged view from the optimistic snapshot as soon as that mutation
-  // starts, and again if it rolls back.
+  // starts, and again if it rolls back. The saved rule is a view preference, so
+  // it stays applied across a reset.
   useEffect(() => {
     const seed = (Array.isArray(history) ? history : []).filter(Boolean);
     idsRef.current = new Set(seed.map((entry) => entry.id));
+    latestIdRef.current = seed[0]?.id ?? null;
     setDraft("");
     setQuery("");
     setStatusFilter("");
@@ -83,13 +231,13 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
 
   // Keep the counter in sync with the worker (new fills bump it; a reset
   // drops it to zero and clears whatever was loaded, search included).
-  // While filtered, `total` is the filtered match count: unfiltered bumps
-  // are handled by the live-prepend effect above, so only a reset to zero
-  // needs the clear here.
+  // While a server query is active, `total` is the filtered match count:
+  // unfiltered bumps are handled by the live-prepend effect below, so only a
+  // reset to zero needs the clear here.
   useEffect(() => {
     const nextTotal = Number(historyTotal);
     if (!Number.isFinite(nextTotal)) return;
-    if (filtered) {
+    if (serverQuery) {
       if (nextTotal !== 0) return;
       idsRef.current = new Set();
       setEntries([]);
@@ -107,28 +255,33 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
       return;
     }
     setHasMore(idsRef.current.size < nextTotal);
-  }, [historyTotal, filtered]);
+  }, [historyTotal, serverQuery]);
 
   // Live socket entries are prepended so the newest loot stays on screen even
-  // while older pages are loaded below it. While a filter/search is active
-  // only entries that pass the filter are prepended (mirroring the server
-  // query), and the match count grows with each prepend — otherwise the
-  // filtered view would freeze until the user re-ran the search.
+  // while older pages are loaded below it. Without a rule, the local match is
+  // the same filter the server applies. With a rule, only the worker can decide
+  // correctly (CEL null handling), so the refresh effect below asks it instead.
+  // A sorted view never prepends: the new row belongs somewhere else in the
+  // order.
   useEffect(() => {
+    if (sort || rule) return;
     const list = Array.isArray(history) ? history : [];
     if (list.length === 0) return;
+    // The deck-side twin of the server query: the legacy search/status/profit
+    // filters, so a live fill that would not be on the filtered page is not
+    // prepended here either.
+    const matchesActiveView = (entry) =>
+      matchesLootFilter(entry, {
+        q: query,
+        status: statusFilter,
+        profit: profitFilter
+      });
     const fresh = list.filter(
       (entry) =>
-        entry &&
-        !idsRef.current.has(entry.id) &&
-        (!filtered ||
-          matchesLootFilter(entry, {
-            q: query,
-            status: statusFilter,
-            profit: profitFilter
-          }))
+        entry && !idsRef.current.has(entry.id) && (!serverQuery || matchesActiveView(entry))
     );
     for (const entry of fresh) idsRef.current.add(entry.id);
+    if (list[0]?.id) latestIdRef.current = list[0].id;
     const latestById = new Map(list.filter(Boolean).map((entry) => [entry.id, entry]));
     setEntries((previous) => {
       const updated = previous.map((entry) => {
@@ -137,16 +290,67 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
       });
       return [...fresh, ...updated].slice(0, LOOT_MAX_ROWS);
     });
-    if (filtered && fresh.length > 0) {
+    if (serverQuery && fresh.length > 0) {
       setTotal((previous) => previous + fresh.length);
     }
-  }, [history, filtered, query, statusFilter, profitFilter]);
+  }, [history, serverQuery, query, statusFilter, profitFilter, sort?.key, sort?.dir, rule]);
+
+  // While a rule is active the worker decides whether a new fill belongs on the
+  // filtered page, so a new fill triggers one quiet fetch of the first page and
+  // only the rows it reports are prepended. That keeps the live log and the
+  // permanent query from disagreeing about CEL semantics.
+  useEffect(() => {
+    const newest = Array.isArray(history) ? history.find(Boolean) : null;
+    const newestId = newest?.id ?? null;
+    if (latestIdRef.current === undefined) {
+      latestIdRef.current = newestId;
+      return undefined;
+    }
+    if (!rule || sort || loading) {
+      latestIdRef.current = newestId;
+      return undefined;
+    }
+    if (!newestId || newestId === latestIdRef.current) {
+      latestIdRef.current = newestId;
+      return undefined;
+    }
+    latestIdRef.current = newestId;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      const params = new URLSearchParams({ limit: String(LOOT_PAGE_SIZE) });
+      if (query) params.set("q", query);
+      if (statusFilter) params.set("status", statusFilter);
+      if (profitFilter) params.set("profit", profitFilter);
+      params.set("expr", rule);
+      request(`/api/history?${params.toString()}`)
+        .then((data) => {
+          if (cancelled) return;
+          const list = (Array.isArray(data.entries) ? data.entries : []).filter(Boolean);
+          const freshEntries = list.filter((entry) => !idsRef.current.has(entry.id));
+          for (const entry of freshEntries) idsRef.current.add(entry.id);
+          if (freshEntries.length > 0) {
+            setEntries((previous) => [...freshEntries, ...previous]);
+          }
+          const matched = Number(data.total) || 0;
+          setTotal(matched);
+          setHasMore(matched > idsRef.current.size);
+        })
+        .catch(() => {
+          /* the page query already reports failures; a live refresh is optional */
+        });
+    }, 800);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [history, rule, sort?.key, sort?.dir, loading, query, statusFilter, profitFilter, request]);
 
   // Server-side search/filter over the whole permanent log (product name / item
-  // id, status, profit sign). Runs whenever the debounced search text or either
-  // filter select changes.
+  // id, status, profit sign, the rule, and the sort). Runs whenever the
+  // debounced search text, a dropdown, the rule or the sort changes.
   useEffect(() => {
-    if (!filtered) return;
+    if (!serverQuery) return;
     let cancelled = false;
     idsRef.current = new Set();
     setEntries([]);
@@ -158,11 +362,17 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
     if (query) params.set("q", query);
     if (statusFilter) params.set("status", statusFilter);
     if (profitFilter) params.set("profit", profitFilter);
+    if (rule) params.set("expr", rule);
+    if (sort) {
+      params.set("sort", sort.key);
+      params.set("dir", sort.dir);
+    }
     request(`/api/history?${params.toString()}`)
       .then((data) => {
         if (cancelled) return;
         const list = (Array.isArray(data.entries) ? data.entries : []).filter(Boolean);
         for (const entry of list) idsRef.current.add(entry.id);
+        latestIdRef.current = list[0]?.id ?? null;
         setEntries(list.slice(0, LOOT_MAX_ROWS));
         setTotal(Number(data.total) || 0);
         setHasMore(Boolean(data.hasMore));
@@ -176,7 +386,7 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
     return () => {
       cancelled = true;
     };
-  }, [filtered, query, statusFilter, profitFilter, reloadToken, request]);
+  }, [serverQuery, query, statusFilter, profitFilter, rule, sort?.key, sort?.dir, reloadToken, request]);
 
   const loadOlder = useCallback(async () => {
     if (loading || !hasMore) return;
@@ -185,7 +395,17 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
     if (query) params.set("q", query);
     if (statusFilter) params.set("status", statusFilter);
     if (profitFilter) params.set("profit", profitFilter);
-    if (oldest) {
+    if (rule) params.set("expr", rule);
+    if (sort) {
+      params.set("sort", sort.key);
+      params.set("dir", sort.dir);
+    }
+    if (offsetPaging) {
+      // Offset paging over matches: every distinct row already loaded is one
+      // match the server has passed. Live prepends are covered even after the
+      // display trimmed their oldest siblings.
+      params.set("offset", String(idsRef.current.size));
+    } else if (oldest) {
       params.set("beforeAt", String(oldest.at));
       params.set("beforeId", String(oldest.id));
     }
@@ -207,7 +427,7 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
     } finally {
       setLoading(false);
     }
-  }, [entries, hasMore, loading, query, statusFilter, profitFilter, request]);
+  }, [entries, hasMore, loading, query, statusFilter, profitFilter, rule, sort?.key, sort?.dir, offsetPaging, request]);
 
   const resetLog = async () => {
     const didReset = await onReset();
@@ -225,11 +445,11 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
 
   const shown = entries.length;
   const trimmed = shown < total;
-  const emptyTitle = error ? "Loot log unavailable" : filtered ? "No matching loot" : "No loot yet";
+  const emptyTitle = error ? "Loot log unavailable" : serverQuery ? "No matching loot" : "No loot yet";
   const emptyHint = error
     ? error
-    : filtered
-      ? "Nothing in the permanent log matches the current search/filter."
+    : serverQuery
+      ? "Nothing in the permanent log matches the current search, filters or rule."
       : "Confirmed fills will drop here with profit and latency.";
   const latestDetail = detail
     ? entries.find((entry) => entry.id === detail.id) || detail
@@ -314,7 +534,7 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
             value={statusFilter}
             onChange={(event) => setStatusFilter(event.target.value)}
             aria-label="Filter loot log by status"
-            title="Filter by status: success (filled) or failed"
+            title="Filter by status: success (filled) or failed. Composes with the rule."
           >
             <option value="">Status: All</option>
             <option value="filled">Status: Success</option>
@@ -325,7 +545,7 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
             value={profitFilter}
             onChange={(event) => setProfitFilter(event.target.value)}
             aria-label="Filter loot log by profit"
-            title="Filter by profit sign: positive or negative"
+            title="Filter by profit sign: positive or negative. Composes with the rule."
           >
             <option value="">Profit: All</option>
             <option value="positive">Profit: Positive (+)</option>
@@ -342,6 +562,31 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
         inert={collapsed || undefined}
       >
         <div className="collapse-body flex min-h-0 flex-col">
+      <FilterBar
+        tableId="order-log"
+        title="order log"
+        placeholder='status == "filled" && latencyMs > 500'
+        rule={table.view}
+        error={table.error}
+        fields={fields}
+        examples={examples}
+        count={isFiltered ? `${formatInt(total)} match${total === 1 ? "" : "es"}` : `${formatInt(total)} stored`}
+        saving={table.saving}
+        saveError={table.saveError}
+        onApply={table.applyExpression}
+        onClear={table.clearExpression}
+        localValidation={false}
+        note={CEL_NOTE}
+        extra={
+          <SortPicker
+            className="xl:hidden"
+            columns={columns}
+            sort={sort}
+            onSort={table.applySort}
+            label="Sort"
+          />
+        }
+      />
       {entries.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
           <Icon name="i-coin" className="h-6 w-6 text-faint" />
@@ -412,30 +657,16 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
             <table className="w-full min-w-[800px] border-collapse text-left font-mono text-[13px] tabular-nums">
               <thead className="sticky top-0 z-10 bg-night-900">
                 <tr className="border-b-2 border-line text-[12px] uppercase tracking-[0.08em] text-faint">
-                  <th scope="col" className="px-2 py-2 font-medium">Time</th>
-                  <th scope="col" className="px-2 py-2 font-medium">Item</th>
-                  <th scope="col" className="px-2 py-2 font-medium" title="Quantity requested (sent to order)">Sent</th>
-                  <th scope="col" className="px-2 py-2 font-medium" title="Stock available when the signal triggered this order">Ready</th>
-                  <th scope="col" className="px-2 py-2 font-medium" title="Quantity actually obtained">Got</th>
-                  <th scope="col" className="px-2 py-2 font-medium">Unit</th>
-                  <th scope="col" className="px-2 py-2 font-medium">Total</th>
-                  <th scope="col" className="px-2 py-2 font-medium">Target</th>
-                  <th
-                    scope="col"
-                    className="px-2 py-2 font-medium"
-                    title="Profit in RLT at the target price: (target − buy) × qty"
-                  >
-                    Profit
-                  </th>
-                  <th
-                    scope="col"
-                    className="px-2 py-2 font-medium"
-                    title="Profit as a share of the target price: (target − buy) ÷ target"
-                  >
-                    Margin
-                  </th>
-                  <th scope="col" className="px-2 py-2 font-medium max-[1439px]:hidden">Latency</th>
-                  <th scope="col" className="px-2 py-2 font-medium">Status</th>
+                  {columns.map((column) => (
+                    <SortHeader
+                      key={column.key}
+                      column={column}
+                      sort={sort}
+                      onSort={(key) => table.toggleSort(key, columns)}
+                      title={LOG_COLUMN_TITLES[column.key]}
+                      className={LOG_COLUMN_CLASS[column.key] || "px-2 py-2 font-medium"}
+                    />
+                  ))}
                   <th scope="col" className="px-2 py-2 font-medium max-2xl:hidden">Message</th>
                 </tr>
               </thead>
@@ -456,45 +687,9 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
                       }
                     }}
                   >
-                    <td className="whitespace-nowrap px-2 py-2 text-faint">{formatTime(entry.at)}</td>
-                    <td className="max-w-[180px] truncate px-2 py-2 text-ink-dim">{entry.label || shortId(entry.itemId)}</td>
-                    <td className="px-2 py-2 text-ink-dim">{formatInt(entry.requestedQty ?? entry.qty)}</td>
-                    <td
-                      className={`px-2 py-2 ${entry.stockAtTrigger != null && entry.stockAtTrigger !== (entry.requestedQty ?? entry.qty) ? "font-bold text-warn" : "text-ink-dim"}`}
-                      title={
-                        entry.stockAtTrigger == null
-                          ? "Not recorded (this loot entry predates stock capture)"
-                          : entry.stockAtTrigger !== (entry.requestedQty ?? entry.qty)
-                            ? `Ready ${formatInt(entry.stockAtTrigger)} differs from sent ${formatInt(entry.requestedQty ?? entry.qty)}`
-                            : "Stock available when the signal triggered"
-                      }
-                    >
-                      {entry.stockAtTrigger == null ? "—" : formatInt(entry.stockAtTrigger)}
-                    </td>
-                    <td className="px-2 py-2 text-ink-dim">{formatInt(entry.qty)}</td>
-                    <td className="px-2 py-2 text-ink-dim">{fixedPrice(entry.unitPrice)}</td>
-                    <td className="px-2 py-2 text-ink-dim">{fixedPrice(entry.totalPrice)}</td>
-                    <td
-                      className="px-2 py-2 text-muted"
-                      title="Target price in effect when this order was executed"
-                    >
-                      {entry.targetPrice > 0 ? fixedPrice(entry.targetPrice) : "—"}
-                    </td>
-                    <td className={`px-2 py-2 ${lootProfitTone(entry.profitRlt)}`}>
-                      {entry.status === "failed" ? "0.000000" : formatSignedRlt(entry.profitRlt)}
-                    </td>
-                    <td
-                      className={`px-2 py-2 ${lootMarginTone(entry)}`}
-                      title="Margin below the target price: (target − buy) ÷ target"
-                    >
-                      {lootMarginText(entry)}
-                    </td>
-                    <td className="px-2 py-2 text-muted max-[1439px]:hidden">{entry.latencyMs != null ? `${Math.round(entry.latencyMs)}ms` : "—"}</td>
-                    <td className="px-2 py-2">
-                      <span className={`status-pill${entry.status === "failed" ? " is-failed" : ""}`}>
-                        {entry.status === "failed" ? "Failed" : "Filled"}
-                      </span>
-                    </td>
+                    {columns.map((column) => (
+                      <LootCell key={column.key} column={column} entry={entry} />
+                    ))}
                     <td
                       className="max-w-[220px] truncate px-2 py-2 text-muted max-2xl:hidden"
                       title={entry.status === "failed" ? entry.message || entry.note || undefined : undefined}
@@ -511,8 +706,8 @@ export function LootLog({ history, historyTotal, historyRevision, onReset, reque
       )}
       <div className="flex shrink-0 items-center justify-between gap-2 border-t-2 border-line bg-night-900/70 px-3 py-3">
         <span role="status" className="min-w-0 truncate font-mono text-[12px] font-semibold uppercase tracking-[0.08em] text-ink-dim">
-          {filtered
-            ? `${formatInt(shown)} match${shown === 1 ? "" : "es"}`
+          {isFiltered
+            ? `${formatInt(total)} match${total === 1 ? "" : "es"}`
             : trimmed
               ? `Showing ${formatInt(shown)} of ${formatInt(total)}`
               : `${formatInt(total)} stored`}

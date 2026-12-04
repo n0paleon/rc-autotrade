@@ -123,6 +123,17 @@ CREATE TABLE IF NOT EXISTS report_products (
   last_at     INTEGER NOT NULL
 );
 
+-- One saved rule/sort per deck table. Additive: a database written by an older
+-- build simply has no rows, and an older build ignores the table.
+CREATE TABLE IF NOT EXISTS table_filters (
+  id         TEXT PRIMARY KEY,
+  expression TEXT NOT NULL DEFAULT '',
+  sort_key   TEXT,
+  -- 'asc' | 'desc'; NULL means natural order (the deck's own ranking).
+  sort_dir   TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS market_snapshot (
   item_id           TEXT PRIMARY KEY REFERENCES targets (item_id) ON DELETE CASCADE,
   last_price        REAL,

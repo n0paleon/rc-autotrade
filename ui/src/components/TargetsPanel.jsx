@@ -1,11 +1,23 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./ModalShell.jsx";
 import { TrendChip } from "./TrendPanel.jsx";
 import { copyText } from "./Modals.jsx";
 import { CollapseToggle } from "./CollapseToggle.jsx";
+import { FilterBar } from "./FilterBar.jsx";
+import { SortPicker } from "./SortControl.jsx";
 import { useCollapsed, useMediaQuery, useStoredChoice } from "../lib/hooks.js";
+import { useTableView } from "../lib/use-table-view.js";
 import { AUTO_PRICE_DEFAULT_DISCOUNT_PCT } from "../lib/auto-price.js";
 import { countTargetsByStatus, filterTargets } from "../lib/targets.js";
+import {
+  FLEET_EXAMPLES,
+  FLEET_FIELDS,
+  FLEET_SORT_COLUMNS,
+  filterRows,
+  prepareFleetView,
+  sortRows,
+  viewSort
+} from "../lib/table-view.js";
 import {
   cardState,
   drawPixelAvatar,
@@ -535,7 +547,7 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
   );
 });
 
-export function TargetsPanel({ configs, reportByItem, search, typeFilter, statusFilter, onSearch, onTypeFilter, onStatusFilter, onAdd, onEdit, onDelete, onToggle, notify, request }) {
+export function TargetsPanel({ configs, reportByItem, search, typeFilter, statusFilter, onSearch, onTypeFilter, onStatusFilter, onAdd, onEdit, onDelete, onToggle, notify, request, tableFilters, setTableFilter }) {
   const [collapsed, setCollapsed] = useCollapsed("target-fleet");
   const panelRef = useRef(null);
   const compact = useMediaQuery("(max-width: 1023px)");
@@ -545,21 +557,59 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
   const dense = density === "compact";
   const batch = compact ? TARGET_BATCH_MOBILE : TARGET_BATCH_DESKTOP;
   const [limit, setLimit] = useState(batch);
-  // Searching or switching a filter restarts from the top of the list.
+  const table = useTableView({
+    table: "target-fleet",
+    saved: tableFilters?.["target-fleet"],
+    fields: FLEET_FIELDS,
+    setTableFilter
+  });
+  const sort = viewSort(table.view);
+  const ruleActive = table.view.expression !== "";
+
+  // Cards keep the original config object (and its memoisation); filtering and
+  // sorting read an enriched view that adds the effective ceiling, the joined
+  // profit report and its winrate.
+  const fleetRows = useMemo(
+    () =>
+      configs.map((config) => ({
+        config,
+        view: prepareFleetView(
+          config,
+          reportByItem?.[String(config.itemId).toLowerCase()]
+        )
+      })),
+    [configs, reportByItem]
+  );
+  const legacyMatched = useMemo(
+    () =>
+      filterTargets(
+        fleetRows.map((row) => row.view),
+        { search, typeFilter, statusFilter }
+      ),
+    [fleetRows, search, typeFilter, statusFilter]
+  );
+  const sortedRows = useMemo(() => {
+    const matched = new Set(legacyMatched.map((view) => view.itemId));
+    const rows = fleetRows.filter((row) => matched.has(row.config.itemId));
+    const filtered = filterRows(rows, table.program, (row) => row.view);
+    return sortRows(filtered, sort, FLEET_SORT_COLUMNS, (row) => row.view);
+  }, [fleetRows, legacyMatched, sort?.key, sort?.dir, table.program]);
+
+  // Searching, switching a filter, applying a rule or sorting restarts from
+  // the top of the list.
   useEffect(() => {
     setLimit(batch);
-  }, [batch, search, typeFilter, statusFilter]);
+  }, [batch, search, typeFilter, statusFilter, table.view.expression, sort?.key, sort?.dir]);
 
   const hasQuery = search.trim() !== "";
-  const filtered = filterTargets(configs, { search, typeFilter, statusFilter });
   const counts = configs.reduce((tally, config) => {
     const type = itemTypeOf(config);
     tally[type] = (tally[type] || 0) + 1;
     return tally;
   }, {});
   const statusCounts = countTargetsByStatus(configs);
-  const visible = filtered.slice(0, limit);
-  const hidden = filtered.length - visible.length;
+  const visible = sortedRows.slice(0, limit);
+  const hidden = sortedRows.length - visible.length;
   const statusWord =
     statusFilter === "active"
       ? "active "
@@ -572,24 +622,29 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
   // leaves the operator guessing whether the fleet is empty or just filtered.
   const statusOnly = !hasQuery && typeFilter === "all";
   const emptyTitle =
-    statusOnly && statusFilter === "active"
-      ? "No active targets"
-      : statusOnly && statusFilter === "inactive"
-        ? "No inactive targets"
-        : statusOnly && statusFilter === "floor"
-          ? "No targets at floor"
-          : "No matches";
-  const emptyNote = hasQuery
-    ? `Nothing matches “${search}”. Try another label or item ID.`
-    : typeFilter !== "all"
-      ? `No ${statusWord}targets of type “${itemTypeLabel(typeFilter)}” are deployed.`
-      : statusFilter === "active"
-        ? "Every target is parked — arm one with its toggle to put it back to work."
-        : statusFilter === "inactive"
-          ? "Every target is armed — flip a card's toggle to park it here."
-          : statusFilter === "floor"
-            ? "No target has reached its minimum market price — every tracked level is still above its floor."
-            : "No targets match the current filters.";
+    ruleActive && sortedRows.length === 0
+      ? "No targets match the rule"
+      : statusOnly && statusFilter === "active"
+        ? "No active targets"
+        : statusOnly && statusFilter === "inactive"
+          ? "No inactive targets"
+          : statusOnly && statusFilter === "floor"
+            ? "No targets at floor"
+            : "No matches";
+  const emptyNote =
+    ruleActive && sortedRows.length === 0
+      ? `The rule matched none of the ${formatInt(configs.length)} targets. Clear it or widen one of its conditions.`
+      : hasQuery
+        ? `Nothing matches “${search}”. Try another label or item ID.`
+        : typeFilter !== "all"
+          ? `No ${statusWord}targets of type “${itemTypeLabel(typeFilter)}” are deployed.`
+          : statusFilter === "active"
+            ? "Every target is parked — arm one with its toggle to put it back to work."
+            : statusFilter === "inactive"
+              ? "Every target is armed — flip a card's toggle to park it here."
+              : statusFilter === "floor"
+                ? "No target has reached its minimum market price — every tracked level is still above its floor."
+                : "No targets match the current filters.";
 
 
   return (
@@ -670,6 +725,28 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
         <div className="collapse-body">
       {configs.length > 0 ? (
         <>
+          <FilterBar
+            tableId="target-fleet"
+            title="target fleet"
+            placeholder='active && report.profitRlt > 0'
+            rule={table.view}
+            error={table.error}
+            fields={FLEET_FIELDS}
+            examples={FLEET_EXAMPLES}
+            count={`${formatInt(sortedRows.length)} / ${formatInt(configs.length)}`}
+            saving={table.saving}
+            saveError={table.saveError}
+            onApply={table.applyExpression}
+            onClear={table.clearExpression}
+            extra={
+              <SortPicker
+                columns={FLEET_SORT_COLUMNS}
+                sort={sort}
+                onSort={table.applySort}
+                label="Sort"
+              />
+            }
+          />
           <div
             className="type-filter-row flex flex-nowrap items-center gap-1.5 border-b-2 border-line px-4 py-2.5 sm:flex-wrap"
             role="group"
@@ -767,13 +844,13 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
               : "grid grid-cols-1 gap-4 p-4 xl:grid-cols-2"
           }
         >
-          {filtered.length === 0 ? (
+          {sortedRows.length === 0 ? (
             <div className="col-span-full flex flex-col items-center gap-2 py-10 text-center">
               <p className="font-mono text-body font-semibold uppercase tracking-[0.14em] text-ink-dim">{emptyTitle}</p>
               <p className="max-w-sm text-body leading-relaxed text-faint">{emptyNote}</p>
             </div>
           ) : (
-            visible.map((config) => (
+            visible.map(({ config }) => (
               <TargetCard
                 key={config.itemId}
                 config={config}
@@ -789,10 +866,10 @@ export function TargetsPanel({ configs, reportByItem, search, typeFilter, status
           )}
         </div>
       )}
-      {filtered.length > 0 ? (
+      {sortedRows.length > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-line bg-night-900/70 px-4 py-3">
           <span role="status" className="font-mono text-[12px] font-semibold uppercase tracking-[0.08em] text-ink-dim">
-            Showing {formatInt(visible.length)} of {formatInt(filtered.length)}
+            Showing {formatInt(visible.length)} of {formatInt(sortedRows.length)}
           </span>
           {hidden > 0 ? (
             <button

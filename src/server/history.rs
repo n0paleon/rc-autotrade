@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::auth::Auth;
 use super::error::error_body;
+use super::filters::rule_error_response;
 use crate::constants::{LOOT_LOG_MAX_PAGE_SIZE, LOOT_LOG_PAGE_SIZE, STATE_HISTORY_LIMIT};
+use crate::filter::{LOG_SCHEMA, Program, SortDir};
 use crate::lock::lock;
 use crate::store::HistoryQuery;
 
@@ -31,6 +33,54 @@ pub(super) async fn history(
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(0)
         .max(0);
+
+    // A rule is sent by the deck's filter bar on every page request. It is
+    // compiled here, before any row is read, so a broken rule costs one error
+    // response instead of a full-table scan.
+    let expression = params.get("expr").cloned().unwrap_or_default();
+    let expression = expression.trim().to_string();
+    let filter = if expression.is_empty() {
+        None
+    } else {
+        match Program::compile(&expression, &LOG_SCHEMA) {
+            Ok(program) => Some(Arc::new(program)),
+            Err(error) => return rule_error_response(error),
+        }
+    };
+
+    // Sorting is independent of the rule: the deck's column headers send a
+    // column key, and only keys published in the schema reach the SQL layer.
+    let sort = params
+        .get("sort")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let sort = match sort {
+        Some(key) => {
+            if LOG_SCHEMA.sort_column(&key).is_none() {
+                return error_body(
+                    StatusCode::BAD_REQUEST,
+                    &format!("`{key}` is not a sortable column of the order log."),
+                );
+            }
+            Some(key)
+        }
+        None => None,
+    };
+    let direction = params
+        .get("dir")
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    let sort_dir = match direction.as_deref() {
+        Some("asc") => Some(SortDir::Asc),
+        Some("desc") => Some(SortDir::Desc),
+        Some(other) => {
+            return error_body(
+                StatusCode::BAD_REQUEST,
+                &format!("Sort direction must be `asc` or `desc`, not `{other}`."),
+            );
+        }
+        None => None,
+    };
 
     let q = params.get("q").cloned().unwrap_or_default();
     let status = params.get("status").cloned().unwrap_or_default();
@@ -57,6 +107,9 @@ pub(super) async fn history(
             .unwrap_or(0),
         before_id: params.get("beforeId").cloned().unwrap_or_default(),
         total_hint,
+        filter,
+        sort,
+        sort_dir,
     };
 
     // The page is read from the replica, so the scan never waits on — or

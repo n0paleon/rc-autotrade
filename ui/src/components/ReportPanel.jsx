@@ -1,7 +1,18 @@
 import { useRef } from "react";
 import { Icon } from "./ModalShell.jsx";
 import { CollapseToggle } from "./CollapseToggle.jsx";
+import { FilterBar } from "./FilterBar.jsx";
+import { SortHeader, SortPicker } from "./SortControl.jsx";
 import { useCollapsed } from "../lib/hooks.js";
+import { useTableView } from "../lib/use-table-view.js";
+import {
+  PROFIT_EXAMPLES,
+  PROFIT_FIELDS,
+  PROFIT_SORT_COLUMNS,
+  filterRows,
+  sortRows,
+  viewSort
+} from "../lib/table-view.js";
 import {
   fixedPrice,
   formatDate,
@@ -20,50 +31,72 @@ import {
   winrateClass
 } from "../lib/report.js";
 
-export function ReportPanel({ report, notify }) {
+/** Column lookup shared by the headers and the phone sort picker. */
+const PROFIT_COLUMNS = Object.fromEntries(
+  PROFIT_SORT_COLUMNS.map((column) => [column.key, column])
+);
+
+export function ReportPanel({ report, notify, tableFilters, setTableFilter }) {
   const [collapsed, setCollapsed] = useCollapsed("profit-report");
   const panelRef = useRef(null);
   const items = report?.items || [];
   const totals = report?.totals || null;
   const since = Number(report?.since);
   const winrate = reportWinRate(totals);
+  const table = useTableView({
+    table: "profit-by-product",
+    saved: tableFilters?.["profit-by-product"],
+    fields: PROFIT_FIELDS,
+    setTableFilter
+  });
+  const sort = viewSort(table.view);
+  const filtered = filterRows(items, table.program);
+  const rows = sortRows(filtered, sort, PROFIT_SORT_COLUMNS);
+  const matched = table.view.expression ? rows.length : null;
+  // The tiles describe the whole report; the chip on the rule bar reports how
+  // many products the rule leaves. A filtered table is still an all-time view.
 
   const exportCsv = () => {
-    if (items.length === 0) return;
-    const rows = [
-      [
-        "product",
-        "item_id",
-        "fills",
-        "filled_qty",
-        "missed",
-        "missed_qty",
-        "spent_rlt",
-        "avg_buy_rlt",
-        "profit_rlt",
-        "margin_pct",
-        "winrate_pct",
-        "first_seen",
-        "last_seen"
-      ],
-      ...items.map((item) => [
-        item.label || item.itemId,
-        item.itemId,
-        item.fills,
-        item.qty,
-        item.failed,
-        item.failedQty,
-        item.spentRlt,
-        item.avgBuy,
-        item.profitRlt,
-        item.marginPct ?? "",
-        reportWinRate(item) ?? "",
-        item.firstAt ? new Date(item.firstAt).toISOString() : "",
-        item.lastAt ? new Date(item.lastAt).toISOString() : ""
-      ])
+    if (rows.length === 0) return;
+    const header = [
+      "product",
+      "item_id",
+      "fills",
+      "filled_qty",
+      "missed",
+      "missed_qty",
+      "spent_rlt",
+      "avg_buy_rlt",
+      "profit_rlt",
+      "margin_pct",
+      "winrate_pct",
+      "first_seen",
+      "last_seen"
     ];
-    downloadCsv(`turu-profit-by-product-${new Date().toISOString().slice(0, 10)}.csv`, rows);
-    notify?.("success", "REPORT EXPORTED", `${items.length} products written to CSV.`);
+    const body = rows.map((item) => [
+      item.label || item.itemId,
+      item.itemId,
+      item.fills,
+      item.qty,
+      item.failed,
+      item.failedQty,
+      item.spentRlt,
+      item.avgBuy,
+      item.profitRlt,
+      item.marginPct ?? "",
+      reportWinRate(item) ?? "",
+      item.firstAt ? new Date(item.firstAt).toISOString() : "",
+      item.lastAt ? new Date(item.lastAt).toISOString() : ""
+    ]);
+    downloadCsv(`turu-profit-by-product-${new Date().toISOString().slice(0, 10)}.csv`, [
+      header,
+      ...body
+    ]);
+    notify?.(
+      "success",
+      "REPORT EXPORTED",
+      `${rows.length} product${rows.length === 1 ? "" : "s"} written to CSV.`
+    );
   };
 
   return (
@@ -94,7 +127,7 @@ export function ReportPanel({ report, notify }) {
             className="btn btn-ghost btn-sm"
             type="button"
             onClick={exportCsv}
-            disabled={items.length === 0}
+            disabled={rows.length === 0}
             title="Download every product row as CSV"
           >
             <Icon name="i-download" className="h-3 w-3" /> CSV
@@ -108,6 +141,33 @@ export function ReportPanel({ report, notify }) {
         inert={collapsed || undefined}
       >
         <div className="collapse-body">
+      <FilterBar
+        tableId="profit-by-product"
+        title="profit by product"
+        placeholder='profitRlt > 0 && marginPct >= 25'
+        rule={table.view}
+        error={table.error}
+        fields={PROFIT_FIELDS}
+        examples={PROFIT_EXAMPLES}
+        count={
+          table.view.expression
+            ? `${formatInt(rows.length)} / ${formatInt(items.length)}`
+            : `${formatInt(items.length)} product${items.length === 1 ? "" : "s"}`
+        }
+        saving={table.saving}
+        saveError={table.saveError}
+        onApply={table.applyExpression}
+        onClear={table.clearExpression}
+        extra={
+          <SortPicker
+            className="xl:hidden"
+            columns={PROFIT_SORT_COLUMNS}
+            sort={sort}
+            onSort={table.applySort}
+            label="Sort"
+          />
+        }
+      />
       {items.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
           <Icon name="i-coin" className="h-6 w-6 text-faint" />
@@ -169,12 +229,26 @@ export function ReportPanel({ report, notify }) {
             </div>
           </div>
 
+          {rows.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center">
+              <Icon name="i-search" className="h-5 w-5 text-faint" />
+              <p className="font-mono text-body font-semibold uppercase tracking-[0.14em] text-ink-dim">
+                No matching products
+              </p>
+              <p className="max-w-md text-body leading-relaxed text-faint">
+                {matched === 0
+                  ? "The rule matched none of the reported products. Clear it, or widen one of its conditions."
+                  : "Nothing to show."}
+              </p>
+            </div>
+          ) : (
+            <>
           <ul
             className="report-scroll divide-y divide-line/40 xl:hidden"
             tabIndex={0}
             aria-label="Profit by product, scrollable"
           >
-            {items.map((item) => (
+            {rows.map((item) => (
               <li className="px-4 py-3" key={item.itemId || item.label}>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -218,19 +292,67 @@ export function ReportPanel({ report, notify }) {
             <table className="w-full min-w-[920px] border-collapse text-left font-mono text-[13px] tabular-nums">
               <thead className="sticky top-0 z-10 bg-night-900">
                 <tr className="border-b-2 border-line text-[12px] uppercase tracking-[0.08em] text-faint">
-                  <th scope="col" className="px-4 py-2 font-medium">Product</th>
-                  <th scope="col" className="px-3 py-2 font-medium" title="Filled orders / units actually obtained">Fills/qty</th>
-                  <th scope="col" className="px-3 py-2 font-medium" title="Missed orders / units that were asked for and never obtained">Missed/qty</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Spend</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Avg buy</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Profit</th>
-                  <th scope="col" className="px-3 py-2 font-medium">Margin</th>
-                  <th scope="col" className="px-3 py-2 font-medium" title="Fills that broke even or made profit (zero included) divided by completed orders (filled + failed)">Winrate</th>
-                  <th scope="col" className="px-4 py-2 font-medium max-[1439px]:hidden">Last</th>
+                  <SortHeader
+                    column={PROFIT_COLUMNS.label}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    className="px-4 py-2 font-medium"
+                  />
+                  <SortHeader
+                    column={PROFIT_COLUMNS.fills}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    title="Filled orders / units actually obtained"
+                    className="px-3 py-2 font-medium"
+                  />
+                  <SortHeader
+                    column={PROFIT_COLUMNS.failed}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    title="Missed orders / units that were asked for and never obtained"
+                    className="px-3 py-2 font-medium"
+                  />
+                  <SortHeader
+                    column={PROFIT_COLUMNS.spentRlt}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    className="px-3 py-2 font-medium"
+                  />
+                  <SortHeader
+                    column={PROFIT_COLUMNS.avgBuy}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    className="px-3 py-2 font-medium"
+                  />
+                  <SortHeader
+                    column={PROFIT_COLUMNS.profitRlt}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    className="px-3 py-2 font-medium"
+                  />
+                  <SortHeader
+                    column={PROFIT_COLUMNS.marginPct}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    className="px-3 py-2 font-medium"
+                  />
+                  <SortHeader
+                    column={PROFIT_COLUMNS.successPct}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    title="Fills that broke even or made profit (zero included) divided by completed orders (filled + failed)"
+                    className="px-3 py-2 font-medium"
+                  />
+                  <SortHeader
+                    column={PROFIT_COLUMNS.lastAt}
+                    sort={sort}
+                    onSort={(key) => table.toggleSort(key, PROFIT_SORT_COLUMNS)}
+                    className="px-4 py-2 font-medium max-[1439px]:hidden"
+                  />
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/40">
-                {items.map((item) => (
+                {rows.map((item) => (
                   <tr
                     className="transition-colors hover:bg-night-850/60"
                     key={item.itemId || item.label}
@@ -285,6 +407,8 @@ export function ReportPanel({ report, notify }) {
               </tfoot>
             </table>
           </div>
+            </>
+          )}
         </>
       )}
         </div>

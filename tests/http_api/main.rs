@@ -6,6 +6,7 @@ mod backup;
 mod balance;
 mod benchmark;
 mod configs;
+mod filters;
 mod state;
 
 use std::sync::{Arc, Mutex};

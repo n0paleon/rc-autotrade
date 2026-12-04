@@ -21,6 +21,7 @@ pub use crate::clock::now_ms;
 mod benchmark;
 mod catalog;
 mod events;
+mod filters;
 mod hydrate;
 mod item_activity;
 mod market;

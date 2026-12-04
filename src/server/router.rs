@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::header;
 use axum::response::Response;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
 use tower_http::cors::CorsLayer;
@@ -18,6 +18,7 @@ use super::auth::rotate_auth;
 use super::backup::{get_backup, post_backup};
 use super::balance::{balance_view, refresh_balance_endpoint};
 use super::configs::{delete_config, get_configs, patch_config, post_config, put_configs};
+use super::filters::{get_filters, put_filter};
 use super::history::{delete_history, history, history_detail, report};
 use super::item_info::item_info;
 use super::sessions::{
@@ -57,6 +58,8 @@ pub fn router(state: Arc<AppState>, dist_dir: PathBuf) -> Router {
             patch(patch_config).delete(delete_config),
         )
         .route("/api/settings", patch(patch_settings))
+        .route("/api/filters", get(get_filters))
+        .route("/api/filters/{table}", put(put_filter))
         .route("/api/control", post(control))
         .route("/api/history", get(history).delete(delete_history))
         .route("/api/history/{id}", get(history_detail))

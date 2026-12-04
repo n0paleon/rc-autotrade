@@ -631,3 +631,204 @@ fn a_failed_read_is_reported_instead_of_looking_empty() {
         .any(|entry| entry["message"].as_str().unwrap_or("").contains("loot log"));
     assert!(logged, "the failed read must be logged");
 }
+
+#[test]
+fn a_rule_filters_the_whole_log_and_pages_by_offset() {
+    let mut store = store("rule-pages");
+    let at = now_ms();
+    for index in 0..6 {
+        let mut entry = make_entry(
+            &format!("o{index}"),
+            "item-1",
+            if index % 2 == 0 { "Alpha" } else { "Beta" },
+            if index % 2 == 0 { "filled" } else { "failed" },
+            1,
+            at + index,
+        );
+        // Profits 0.0 ..= 5.0, so the rule keeps exactly three rows.
+        entry.profit_rlt = index as f64;
+        store.add_history(entry).unwrap();
+    }
+
+    let program = Arc::new(
+        crate::filter::Program::compile("profitRlt >= 3", &crate::filter::LOG_SCHEMA)
+            .expect("rule compiles"),
+    );
+    let first = store
+        .history_page(HistoryQuery {
+            limit: Some(2),
+            filter: Some(program.clone()),
+            ..Default::default()
+        })
+        .expect("filtered page");
+    assert_eq!(first.total, 3, "the match count covers the whole log");
+    assert_eq!(first.entries.len(), 2);
+    assert_eq!(first.entries[0].id, "o5", "newest matching row first");
+    assert_eq!(first.entries[1].id, "o4");
+    assert!(first.has_more);
+
+    let second = store
+        .history_page(HistoryQuery {
+            limit: Some(2),
+            offset: 2,
+            filter: Some(program),
+            ..Default::default()
+        })
+        .expect("second filtered page");
+    assert_eq!(second.entries.len(), 1);
+    assert_eq!(second.entries[0].id, "o3");
+    assert_eq!(second.offset, 2);
+    assert_eq!(second.total, 3);
+    assert!(!second.has_more);
+}
+
+#[test]
+fn sorting_uses_the_published_column_and_sinks_missing_values() {
+    let mut store = store("rule-sort");
+    let at = now_ms();
+    for index in 0..4 {
+        let mut entry = make_entry(
+            &format!("s{index}"),
+            "item-1",
+            "Hashboard",
+            "filled",
+            1,
+            at + index,
+        );
+        entry.profit_rlt = index as f64;
+        // Two rows have a latency, two do not; nulls must sink in both
+        // directions instead of jumping to the top on `asc`.
+        entry.latency_ms = (index >= 2).then_some(900 - index * 100);
+        store.add_history(entry).unwrap();
+    }
+
+    let ascending = store
+        .history_page(HistoryQuery {
+            sort: Some("profitRlt".into()),
+            sort_dir: Some(crate::filter::SortDir::Asc),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .expect("sorted page");
+    let ids: Vec<&str> = ascending
+        .entries
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(ids, ["s0", "s1", "s2", "s3"]);
+
+    let by_latency_asc = store
+        .history_page(HistoryQuery {
+            sort: Some("latencyMs".into()),
+            sort_dir: Some(crate::filter::SortDir::Asc),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .expect("sorted page");
+    let ids: Vec<&str> = by_latency_asc
+        .entries
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["s3", "s2", "s1", "s0"],
+        "nulls last on ascending; the equal-key tiebreak stays newest first"
+    );
+
+    let by_latency_desc = store
+        .history_page(HistoryQuery {
+            sort: Some("latencyMs".into()),
+            sort_dir: Some(crate::filter::SortDir::Desc),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .expect("sorted page");
+    let ids: Vec<&str> = by_latency_desc
+        .entries
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["s2", "s3", "s1", "s0"],
+        "nulls still last on descending"
+    );
+}
+
+#[test]
+fn every_published_sort_column_has_a_sql_expression() {
+    for column in crate::filter::LOG_SCHEMA.sort {
+        assert!(
+            super::super::orders::sort_expression(column.key).is_some(),
+            "sort column {:?} has no SQL expression",
+            column.key
+        );
+    }
+    // The map may not grow keys the catalogue never publishes: the deck builds
+    // its headers from the catalogue, so an extra key would be dead SQL.
+    for (key, _) in super::super::orders::SORT_SQL {
+        assert!(
+            crate::filter::LOG_SCHEMA.sort_column(key).is_some(),
+            "SQL sort key {key:?} is not a published column"
+        );
+    }
+}
+
+#[test]
+fn saved_rules_survive_a_reopen_and_ignore_unknown_tables() {
+    use crate::filter::{SortDir, TableFilter};
+
+    let dir = temp_dir("table-filters");
+    let logger = Arc::new(Logger::new("error"));
+    {
+        let mut store = Store::open(dir.clone(), logger.clone()).expect("store");
+        store
+            .save_table_filter(
+                "order-log",
+                TableFilter {
+                    expression: "profitRlt > 0".into(),
+                    sort_key: Some("profitRlt".into()),
+                    sort_dir: Some(SortDir::Desc),
+                },
+            )
+            .expect("save the log rule");
+        store
+            .save_table_filter(
+                "target-fleet",
+                TableFilter {
+                    expression: "active".into(),
+                    sort_key: Some("report.profitRlt".into()),
+                    sort_dir: Some(SortDir::Asc),
+                },
+            )
+            .expect("save the fleet rule");
+    }
+
+    let reopened = Store::open(dir.clone(), logger.clone()).expect("reopen");
+    assert_eq!(reopened.state.filters.len(), 2);
+    let log = &reopened.state.filters["order-log"];
+    assert_eq!(log.expression, "profitRlt > 0");
+    assert_eq!(log.sort_key.as_deref(), Some("profitRlt"));
+    assert_eq!(log.sort_dir, Some(SortDir::Desc));
+    let fleet = &reopened.state.filters["target-fleet"];
+    assert_eq!(fleet.sort_key.as_deref(), Some("report.profitRlt"));
+    assert_eq!(fleet.sort_dir, Some(SortDir::Asc));
+    drop(reopened);
+
+    // A row written by another build for a table this build does not have must
+    // not stop the worker from booting.
+    {
+        let store = Store::open(dir.clone(), logger.clone()).expect("reopen");
+        store
+            .db
+            .execute(
+                "INSERT INTO table_filters (id, expression) VALUES ('gone-table', 'true')",
+                [],
+            )
+            .expect("insert unknown table");
+        drop(store);
+    }
+    let reopened = Store::open(dir, logger).expect("reopen again");
+    assert!(!reopened.state.filters.contains_key("gone-table"));
+}

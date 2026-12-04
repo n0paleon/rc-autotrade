@@ -151,6 +151,11 @@ impl AppState {
             ),
             "stats": store.state.stats,
             "report": store.report_view(),
+            // Saved rule + sort per table, and the field catalogue for the
+            // tables the worker evaluates. The deck restores its filter bars
+            // from here on every boot, so a reload never retypes a rule.
+            "filters": &store.state.filters,
+            "filterSchema": super::filters::filter_schema(),
             "history": store
                 .state
                 .history
