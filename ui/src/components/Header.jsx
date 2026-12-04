@@ -290,8 +290,8 @@ export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, 
             Docs
           </button>
           {showDocsHint ? (
-            <div className="docs-hint" role="note" aria-label="Petunjuk tombol dokumentasi">
-              <p className="docs-hint-copy">Klik <b>DOCS</b> untuk membuka halaman dokumentasi.</p>
+            <div className="docs-hint" role="note" aria-label="Documentation button hint">
+              <p className="docs-hint-copy">Click <b>DOCS</b> to open the documentation page.</p>
               <button
                 className="docs-hint-close"
                 type="button"
@@ -299,8 +299,8 @@ export function Header({ snapshot, status, latency, soundOn, onSound, onLogout, 
                   dismissDocsHint();
                   docsButtonRef.current?.focus({ preventScroll: true });
                 }}
-                aria-label="Tutup petunjuk dokumentasi"
-                title="Tutup petunjuk"
+                aria-label="Dismiss the documentation hint"
+                title="Dismiss hint"
               >
                 <Icon name="i-x" className="h-2.5 w-2.5" />
               </button>

@@ -49,6 +49,8 @@ function setManualParam(open) {
   if (open) url.searchParams.set("manual", "1");
   else {
     url.searchParams.delete("manual");
+    // The document language belongs to the manual; the deck behind it is English.
+    url.searchParams.delete("lang");
     // A chapter deep link belongs to the manual, not to the deck behind it.
     url.hash = "";
   }

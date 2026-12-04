@@ -16,45 +16,6 @@ const PRICE_SCALE = 1_000_000;
 /** Hard quantity ceiling (`Limits::QTY_MAX`). */
 export const QTY_MAX = 10_000;
 
-/** Human-readable reason codes, matching the worker's wire values. */
-export const REASONS = Object.freeze({
-  paused: {
-    label: "paused",
-    title: "Mode OFF",
-    text: "Trading sedang off. Tidak ada yang dihitung dan budget cooldown tidak terpakai."
-  },
-  inactive: {
-    label: "inactive",
-    title: "Target tidak di-arm",
-    text: "Target tersimpan, tetapi saklar arm-nya mati."
-  },
-  "below-market-floor": {
-    label: "below-market-floor",
-    title: "Di bawah market floor",
-    text: "Level pasar yang dilacak jatuh di bawah minMarketPrice, jadi pembelian baru dihentikan."
-  },
-  "invalid-price": {
-    label: "invalid-price",
-    title: "Harga tidak valid",
-    text: "Listing termurah tidak punya harga yang bisa dipakai (kosong, nol, atau bukan angka)."
-  },
-  "no-stock": {
-    label: "no-stock",
-    title: "Tidak ada stok",
-    text: "Level termurah menyediakan kurang dari satu unit."
-  },
-  "price-above-target": {
-    label: "price-above-target",
-    title: "Di atas ceiling",
-    text: "Harga unit termurah berada di atas ceiling efektif lebih dari 1e-9."
-  },
-  "stock-below-minimum": {
-    label: "stock-below-minimum",
-    title: "Stok di bawah minimum",
-    text: "Stok di bawah desiredQty dan partial dimatikan, atau stok berada di bawah minAcceptableQty."
-  }
-});
-
 /**
  * JavaScript `Math.round` semantics, matching the worker's `js_round` helper.
  * Prices are positive, so the epsilon nudge only protects halves that float
@@ -117,7 +78,8 @@ export function autoCeilingPending(input = {}) {
  *
  * Returns the decision, the first failing check, and the numbers the deck
  * would record. `trace` is ordered exactly like the worker so the manual can
- * highlight where a simulated frame stopped.
+ * highlight where a simulated frame stopped. Trace rows carry copy keys and
+ * formatted values, not sentences: the bilingual manual supplies the wording.
  */
 export function planOrder(input = {}, unitPrice, available) {
   const unit = Number(unitPrice);
@@ -132,48 +94,49 @@ export function planOrder(input = {}, unitPrice, available) {
   const trace = [];
 
   if (input.blocked) {
-    trace.push({ key: "mode", state: "fail", label: "Mode trading OFF" });
+    trace.push({ key: "mode", state: "fail", labelKey: "modeFail" });
     return finish("skip", "paused", { ceiling, trace });
   }
-  trace.push({ key: "mode", state: "pass", label: "Mode mengizinkan planning" });
+  trace.push({ key: "mode", state: "pass", labelKey: "modePass" });
 
   if (input.active === false) {
-    trace.push({ key: "active", state: "fail", label: "Target tidak di-arm" });
+    trace.push({ key: "active", state: "fail", labelKey: "activeFail" });
     return finish("skip", "inactive", { ceiling, trace });
   }
-  trace.push({ key: "active", state: "pass", label: "Target di-arm" });
+  trace.push({ key: "active", state: "pass", labelKey: "activePass" });
 
   if (floor !== null && floor > 0 && level !== null && level < floor) {
-    trace.push({ key: "floor", state: "fail", label: "Level pasar di bawah floor" });
+    trace.push({ key: "floor", state: "fail", labelKey: "floorFail" });
     return finish("skip", "below-market-floor", { ceiling, trace });
   }
   trace.push({
     key: "floor",
     state: floor !== null && floor > 0 && level !== null ? "pass" : "na",
-    label: floor !== null && floor > 0 ? "Market floor aman" : "Tidak ada market floor"
+    labelKey: floor !== null && floor > 0 ? "floorPass" : "floorNa"
   });
 
   if (!Number.isFinite(unit) || unit <= 0) {
-    trace.push({ key: "price", state: "fail", label: "Harga tidak bisa dipakai" });
+    trace.push({ key: "price", state: "fail", labelKey: "priceFail" });
     return finish("skip", "invalid-price", { ceiling, trace });
   }
-  trace.push({ key: "price", state: "pass", label: "Harga adalah angka positif" });
+  trace.push({ key: "price", state: "pass", labelKey: "pricePass" });
 
   if (!Number.isFinite(stock) || stock < 1) {
-    trace.push({ key: "stock", state: "fail", label: "Level tidak punya stok" });
+    trace.push({ key: "stock", state: "fail", labelKey: "stockFail" });
     return finish("skip", "no-stock", { ceiling, trace });
   }
-  trace.push({ key: "stock", state: "pass", label: "Level punya minimal satu unit" });
+  trace.push({ key: "stock", state: "pass", labelKey: "stockPass" });
 
   if (unit > ceiling + 1e-9) {
-    trace.push({ key: "ceiling", state: "fail", label: "Ask di atas ceiling" });
+    trace.push({ key: "ceiling", state: "fail", labelKey: "ceilingFail" });
     return finish("skip", "price-above-target", { ceiling, trace });
   }
   trace.push({
     key: "ceiling",
     state: "pass",
-    label: "Ask di atau di bawah ceiling",
-    detail: `${formatRltNumber(unit)} ≤ ${formatRltNumber(ceiling)} RLT`
+    labelKey: "ceilingPass",
+    detailKey: "ceilingPassDetail",
+    detailVars: { ask: formatRltNumber(unit), ceiling: formatRltNumber(ceiling) }
   });
 
   let qty;
@@ -184,21 +147,23 @@ export function planOrder(input = {}, unitPrice, available) {
     trace.push({
       key: "quantity",
       state: "match",
-      label: doubled ? "Stok menumpuk: qty dasar digandakan" : "Qty normal",
-      detail: doubled
-        ? `stok ${formatInt(stock)} ≥ high-stock ${formatInt(high)} → ${formatInt(qty)}`
-        : `stok ${formatInt(stock)} ≥ desired ${formatInt(desired)} → ${formatInt(qty)}`
+      labelKey: doubled ? "quantityDoubled" : "quantityNormal",
+      detailKey: doubled ? "quantityDoubledDetail" : "quantityNormalDetail",
+      detailVars: doubled
+        ? { stock: formatInt(stock), high: formatInt(high), qty: formatInt(qty) }
+        : { stock: formatInt(stock), desired: formatInt(desired), qty: formatInt(qty) }
     });
   } else if (input.allowPartialOrder !== false && stock >= minimum) {
     qty = Math.floor(stock);
     trace.push({
       key: "quantity",
       state: "match",
-      label: "Order partial",
-      detail: `stok ${formatInt(stock)} < desired ${formatInt(desired)}, partial diizinkan → ${formatInt(qty)}`
+      labelKey: "quantityPartial",
+      detailKey: "quantityPartialDetail",
+      detailVars: { stock: formatInt(stock), desired: formatInt(desired), qty: formatInt(qty) }
     });
   } else {
-    trace.push({ key: "quantity", state: "fail", label: "Stok tidak mencapai minimum" });
+    trace.push({ key: "quantity", state: "fail", labelKey: "quantityFail" });
     return finish("skip", "stock-below-minimum", { ceiling, trace });
   }
 
@@ -208,8 +173,14 @@ export function planOrder(input = {}, unitPrice, available) {
   trace.push({
     key: "clamp",
     state: "pass",
-    label: "Qty di-clamp",
-    detail: `${formatInt(qty)} → ${formatInt(finalQty)} (stok ${formatInt(stock)}, maks ${formatInt(QTY_MAX)})`
+    labelKey: "clampPass",
+    detailKey: "clampPassDetail",
+    detailVars: {
+      requested: formatInt(qty),
+      final: formatInt(finalQty),
+      stock: formatInt(stock),
+      max: formatInt(QTY_MAX)
+    }
   });
 
   return finish("buy", null, {
@@ -361,42 +332,34 @@ export const LAB_DEFAULTS = Object.freeze({
   markupPct: 0
 });
 
-/** Preset frames that exercise the six outcomes in the README table. */
+/**
+ * Preset frames that exercise the six outcomes in the README table. Labels and
+ * notes live in the copy bundle keyed by `id`, so the same frame reads natural
+ * in either language.
+ */
 export const LAB_PRESETS = Object.freeze([
   {
     id: "normal",
-    label: "Beli normal",
-    note: "Harga di bawah target, stok cukup untuk desired qty.",
     input: { ...LAB_DEFAULTS, unitPrice: 0.0115, available: 60 }
   },
   {
     id: "double",
-    label: "Stok menumpuk",
-    note: "Stok menembus high stock threshold. Jumlahnya dikalikan dua.",
     input: { ...LAB_DEFAULTS, unitPrice: 0.0115, available: 120 }
   },
   {
     id: "partial",
-    label: "Beli sebagian",
-    note: "Stok di bawah desired qty tetapi masih di atas minimum.",
     input: { ...LAB_DEFAULTS, unitPrice: 0.0115, available: 40 }
   },
   {
     id: "too-small",
-    label: "Stok terlalu kecil",
-    note: "Stok di bawah minAcceptableQty. Sinyal dilewati.",
     input: { ...LAB_DEFAULTS, unitPrice: 0.0115, available: 4 }
   },
   {
     id: "too-expensive",
-    label: "Harga kemahalan",
-    note: "Ask termurah di atas ceiling. Tidak ada pembelian.",
     input: { ...LAB_DEFAULTS, unitPrice: 0.0125, available: 500 }
   },
   {
     id: "at-target",
-    label: "Tepat di target",
-    note: "Harga persis di ceiling tetap lolos. Stok memicu doubling.",
     input: { ...LAB_DEFAULTS, unitPrice: 0.012, available: 100 }
   }
 ]);

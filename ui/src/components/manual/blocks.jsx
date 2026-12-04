@@ -9,6 +9,31 @@ import { Icon } from "../ModalShell.jsx";
  * same before login and with a live deck behind it.
  */
 
+/**
+ * Inline rich text for translated copy.
+ *
+ * The content bundles are plain data, so a paragraph cannot be a JSX fragment
+ * without making every locale file a component. Two markers cover the whole
+ * manual: `code` spans (backticks) and **bold** runs. Everything else stays a
+ * text node, and React escapes it as usual.
+ */
+const RICH_TEXT_MARKER = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+
+export function RichText({ text }) {
+  return String(text)
+    .split(RICH_TEXT_MARKER)
+    .filter(Boolean)
+    .map((part, index) => {
+      if (part.startsWith("`") && part.endsWith("`")) {
+        return <code key={index}>{part.slice(1, -1)}</code>;
+      }
+      if (part.startsWith("**") && part.endsWith("**")) {
+        return <b key={index}>{part.slice(2, -2)}</b>;
+      }
+      return <span key={index}>{part}</span>;
+    });
+}
+
 const NOTE_TONE = {
   info: { border: "border-info/50", bg: "bg-info/5", text: "text-info", icon: "i-info" },
   warn: { border: "border-gold/50", bg: "bg-gold/5", text: "text-gold", icon: "i-alert" },
@@ -126,6 +151,10 @@ export function SpecRow({ id, name, meta, tags, children }) {
 
 /** Responsive data table with a caption and a sticky header on wide screens. */
 export function DataTable({ columns, rows, caption, dense = false }) {
+  // Copy cells are strings and may carry inline code/bold markers; JSX cells
+  // (counters, custom fragments) pass through untouched.
+  const renderCell = (cell) => (typeof cell === "string" ? <RichText text={cell} /> : cell);
+
   return (
     <div className="manual-table-wrap">
       <table className={`manual-table${dense ? " manual-table-dense" : ""}`}>
@@ -133,7 +162,7 @@ export function DataTable({ columns, rows, caption, dense = false }) {
         <thead>
           <tr>
             {columns.map((column) => (
-              <th key={column} scope="col">{column}</th>
+              <th key={column} scope="col">{renderCell(column)}</th>
             ))}
           </tr>
         </thead>
@@ -142,8 +171,8 @@ export function DataTable({ columns, rows, caption, dense = false }) {
             <tr key={rowIndex}>
               {row.map((cell, cellIndex) => (
                 cellIndex === 0
-                  ? <th key={cellIndex} scope="row">{cell}</th>
-                  : <td key={cellIndex}>{cell}</td>
+                  ? <th key={cellIndex} scope="row">{renderCell(cell)}</th>
+                  : <td key={cellIndex}>{renderCell(cell)}</td>
               ))}
             </tr>
           ))}
