@@ -9,17 +9,8 @@ import ItemParams from "./chapters/ItemParams.jsx";
 import Config from "./chapters/Config.jsx";
 import Lab from "./chapters/Lab.jsx";
 import { ITEM_PARAMS, PRICE_PARAMS, QTY_PARAMS } from "./params.js";
-
-/** One page per job. Order is also the rail, the pager, and the readout. */
-export const PAGES = [
-  { id: "ringkas", n: "01", label: "Ringkas" },
-  { id: "harga", n: "02", label: "Parameter harga" },
-  { id: "auto", n: "03", label: "Auto price" },
-  { id: "qty", n: "04", label: "Qty & modal" },
-  { id: "item", n: "05", label: "Item & saklar" },
-  { id: "config", n: "06", label: "Config & markup" },
-  { id: "kalkulator", n: "07", label: "Kalkulator" }
-];
+import { PAGE_IDS } from "./pages.js";
+import { ManualCopyProvider, useManualCopy, useManualLanguage } from "./copy/index.jsx";
 
 /** Old one-page anchors still land on the page that answers them. */
 const HASH_ALIASES = {
@@ -44,10 +35,11 @@ const PARAM_PAGE = new Map([
 
 function pageFromHash() {
   const hash = window.location.hash.replace("#", "");
-  return PARAM_PAGE.get(hash) || HASH_ALIASES[hash] || PAGES[0].id;
+  return PARAM_PAGE.get(hash) || HASH_ALIASES[hash] || PAGE_IDS[0];
 }
 
-const PAGE_CONTENT = {
+/** Page id → chapter component. Exported so a test can pin the mapping. */
+export const PAGE_CONTENT = {
   ringkas: Overview,
   harga: PriceParams,
   auto: AutoLevel,
@@ -57,6 +49,33 @@ const PAGE_CONTENT = {
   kalkulator: Lab
 };
 
+/** Page numbers are fixed by order: 01 … 07, used by the rail and the pager. */
+const PAGE_NUMBERS = PAGE_IDS.map((id, index) => ({ id, n: String(index + 1).padStart(2, "0") }));
+
+/** EN / ID segmented switch; the language list itself lives in copy/languages.js. */
+function LanguageSwitch() {
+  const { language, setLanguage, languages } = useManualLanguage();
+  const copy = useManualCopy();
+
+  return (
+    <div className="manual-lang" role="group" aria-label={copy.chrome.language}>
+      {languages.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          className="manual-lang-btn"
+          aria-pressed={language === option.id}
+          aria-label={option.label}
+          title={option.label}
+          onClick={() => setLanguage(option.id)}
+        >
+          {option.short}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Multi-page operator manual.
  *
@@ -64,22 +83,36 @@ const PAGE_CONTENT = {
  * mounted so the calculator keeps its draft while the reader checks a
  * parameter. Within a parameter, the order is always: what it is, what moving
  * it does, why that boundary or default exists, and one worked example.
+ *
+ * The sheet ships in two complete languages. `ManualCopyProvider` owns the
+ * switch, persistence and `?lang=` deep link; every chapter below reads its
+ * copy from that provider.
  */
 export function ManualPage({ onClose }) {
+  return (
+    <ManualCopyProvider>
+      <ManualSheet onClose={onClose} />
+    </ManualCopyProvider>
+  );
+}
+
+function ManualSheet({ onClose }) {
+  const copy = useManualCopy();
+  const chrome = copy.chrome;
   const scrollRef = useRef(null);
   const contentRef = useRef(null);
   const [active, setActive] = useState(() => {
     try {
       return pageFromHash();
     } catch {
-      return PAGES[0].id;
+      return PAGE_IDS[0];
     }
   });
   const [labRequest, setLabRequest] = useState(null);
-  const activeIndex = PAGES.findIndex((page) => page.id === active);
-  const activePage = PAGES[activeIndex] || PAGES[0];
-  const previous = activeIndex > 0 ? PAGES[activeIndex - 1] : null;
-  const next = activeIndex < PAGES.length - 1 ? PAGES[activeIndex + 1] : null;
+  const activeIndex = PAGE_IDS.findIndex((id) => id === active);
+  const activePage = PAGE_NUMBERS[activeIndex] || PAGE_NUMBERS[0];
+  const previous = activeIndex > 0 ? PAGE_NUMBERS[activeIndex - 1] : null;
+  const next = activeIndex < PAGE_IDS.length - 1 ? PAGE_NUMBERS[activeIndex + 1] : null;
   const pagerColumns = (previous ? 1 : 0) + (next ? 1 : 0);
 
   const goToPage = useCallback((id) => {
@@ -134,30 +167,33 @@ export function ManualPage({ onClose }) {
       ?.scrollIntoView({ block: "nearest", inline: "center", behavior: "auto" });
   }, [active]);
 
+  const navLabel = (id) => copy.nav[id] || id;
+
   return createPortal(
     <div className="manual-page deck-bg" ref={scrollRef}>
       <header className="manual-topbar">
         <div className="manual-topbar-inner">
-          <button className="manual-back" type="button" onClick={onClose} aria-label="Kembali ke deck">
+          <button className="manual-back" type="button" onClick={onClose} aria-label={chrome.back}>
             <span className="manual-back-icon" aria-hidden="true"><Icon name="i-chevron" className="h-3 w-3 rotate-180" /></span>
-            <span className="hidden sm:inline">Kembali ke deck</span>
-            <span className="sm:hidden">Deck</span>
+            <span className="hidden sm:inline">{chrome.back}</span>
+            <span className="sm:hidden">{chrome.backShort}</span>
           </button>
           <div className="manual-brand">
             <span className="manual-brand-mark" aria-hidden="true">RC</span>
             <div>
               <p className="manual-brand-title">
-                <span className="hidden sm:inline">Panduan Bisnis Operator</span>
-                <span className="sm:hidden">Panduan Bisnis</span>
+                <span className="hidden sm:inline">{chrome.title}</span>
+                <span className="sm:hidden">{chrome.titleShort}</span>
               </p>
-              <p className="manual-brand-sub">TURU.RC · market sniper · rev 1.1</p>
+              <p className="manual-brand-sub">{chrome.brandSub}</p>
             </div>
           </div>
           <div className="manual-topbar-right">
+            <LanguageSwitch />
             <span className="manual-chapter-readout hidden sm:inline-flex">
-              HAL {activePage.n} / {String(PAGES.length).padStart(2, "0")}
+              {chrome.pageWord} {activePage.n} / {String(PAGE_IDS.length).padStart(2, "0")}
             </span>
-            <button className="icon-btn h-9 w-9" type="button" onClick={onClose} aria-label="Tutup panduan" title="Tutup panduan (Esc)">
+            <button className="icon-btn h-9 w-9" type="button" onClick={onClose} aria-label={chrome.close} title={chrome.closeTitle}>
               <Icon name="i-x" />
             </button>
           </div>
@@ -165,10 +201,10 @@ export function ManualPage({ onClose }) {
       </header>
 
       <div className="manual-layout">
-        <nav className="manual-rail" aria-label="Daftar halaman">
-          <p className="manual-rail-title">ISI PANDUAN</p>
+        <nav className="manual-rail" aria-label={chrome.pagesAria}>
+          <p className="manual-rail-title">{chrome.contents}</p>
           <ol>
-            {PAGES.map((page) => (
+            {PAGE_NUMBERS.map((page) => (
               <li key={page.id}>
                 <button
                   type="button"
@@ -177,22 +213,22 @@ export function ManualPage({ onClose }) {
                   onClick={() => goToPage(page.id)}
                 >
                   <span className="manual-rail-num">{page.n}</span>
-                  <span>{page.label}</span>
+                  <span>{navLabel(page.id)}</span>
                 </button>
               </li>
             ))}
           </ol>
           <div className="manual-rail-foot">
-            <p><span className="led bg-signal" />Satu halaman, satu pekerjaan</p>
+            <p><span className="led bg-signal" />{chrome.railFoot}</p>
             <button type="button" className="btn btn-ghost btn-sm btn-block" onClick={() => goToPage("kalkulator")}>
-              <Icon name="i-bolt" className="h-3 w-3" /> Buka kalkulator
+              <Icon name="i-bolt" className="h-3 w-3" /> {chrome.openCalculator}
             </button>
           </div>
         </nav>
 
-        <main className="manual-content" ref={contentRef} tabIndex={-1} aria-label="Panduan bisnis">
-          <div className="manual-mobile-toc lg:hidden" aria-label="Daftar halaman">
-            {PAGES.map((page) => (
+        <main className="manual-content" ref={contentRef} tabIndex={-1} aria-label={chrome.title}>
+          <div className="manual-mobile-toc lg:hidden" aria-label={chrome.pagesAria}>
+            {PAGE_NUMBERS.map((page) => (
               <button
                 key={page.id}
                 type="button"
@@ -200,7 +236,7 @@ export function ManualPage({ onClose }) {
                 aria-current={active === page.id ? "page" : undefined}
                 onClick={() => goToPage(page.id)}
               >
-                <span>{page.n}</span>{page.label}
+                <span>{page.n}</span>{navLabel(page.id)}
               </button>
             ))}
           </div>
@@ -208,30 +244,30 @@ export function ManualPage({ onClose }) {
           {/* Every page stays mounted so the calculator keeps the numbers the
               reader typed when they jump to a parameter page and back. Hidden
               pages are out of the tab order and out of the accessible tree. */}
-          {PAGES.map((page) => {
-            const PageContent = PAGE_CONTENT[page.id] || Overview;
+          {PAGE_IDS.map((id) => {
+            const PageContent = PAGE_CONTENT[id] || Overview;
             return (
-              <div key={page.id} className="manual-page-body" hidden={page.id !== activePage.id}>
+              <div key={id} className="manual-page-body" hidden={activePage.id !== id}>
                 <PageContent
                   tryLab={tryLab}
                   onNavigate={goToPage}
-                  request={page.id === "kalkulator" ? labRequest : null}
+                  request={id === "kalkulator" ? labRequest : null}
                 />
               </div>
             );
           })}
 
-          <nav className="manual-pager" data-columns={pagerColumns} aria-label="Halaman sebelumnya dan berikutnya">
+          <nav className="manual-pager" data-columns={pagerColumns} aria-label={chrome.pagerAria}>
             {previous ? (
               <button type="button" className="manual-pager-link" data-direction="previous" onClick={() => goToPage(previous.id)}>
-                <span className="manual-pager-kicker"><Icon name="i-chevron" className="h-2.5 w-2.5 rotate-180" /> Sebelumnya</span>
-                <span className="manual-pager-title">{previous.n} · {previous.label}</span>
+                <span className="manual-pager-kicker"><Icon name="i-chevron" className="h-2.5 w-2.5 rotate-180" /> {chrome.previous}</span>
+                <span className="manual-pager-title">{previous.n} · {navLabel(previous.id)}</span>
               </button>
             ) : null}
             {next ? (
               <button type="button" className="manual-pager-link" data-direction="next" onClick={() => goToPage(next.id)}>
-                <span className="manual-pager-kicker">Berikutnya <Icon name="i-chevron" className="h-2.5 w-2.5" /></span>
-                <span className="manual-pager-title">{next.n} · {next.label}</span>
+                <span className="manual-pager-kicker">{chrome.next} <Icon name="i-chevron" className="h-2.5 w-2.5" /></span>
+                <span className="manual-pager-title">{next.n} · {navLabel(next.id)}</span>
               </button>
             ) : null}
           </nav>
@@ -239,24 +275,18 @@ export function ManualPage({ onClose }) {
           {activePage.id === "kalkulator" ? (
             <footer className="manual-footer">
               <div>
-                <p className="manual-kicker">AKHIR PANDUAN</p>
-                <h2>Mulai dari satu angka yang kamu percaya.</h2>
-                <p>
-                  Kalau kamu belum bisa menjelaskan kenapa sebuah item layak dibeli di harga tertentu,
-                  jangan pasang target dulu. Bot mengeksekusi keyakinanmu, bukan menggantikannya.
-                </p>
+                <p className="manual-kicker">{chrome.endKicker}</p>
+                <h2>{chrome.endTitle}</h2>
+                <p>{chrome.endBody}</p>
               </div>
               <div className="manual-footer-actions">
-                <button className="btn btn-primary" type="button" onClick={onClose}>Kembali ke deck</button>
-                <button className="btn btn-ghost" type="button" onClick={() => goToPage("ringkas")}>Baca lagi dari awal</button>
+                <button className="btn btn-primary" type="button" onClick={onClose}>{chrome.backToDeck}</button>
+                <button className="btn btn-ghost" type="button" onClick={() => goToPage("ringkas")}>{chrome.readAgain}</button>
               </div>
             </footer>
           ) : null}
 
-          <p className="manual-footer-note">
-            TURU.RC tidak berafiliasi dengan Rollercoin. Panduan ini menjelaskan cara kerja perangkat lunak,
-            bukan saran investasi. Mode live memakai RLT sungguhan, jadi pakai risiko sendiri.
-          </p>
+          <p className="manual-footer-note">{chrome.disclaimer}</p>
         </main>
       </div>
     </div>,

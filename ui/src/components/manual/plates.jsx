@@ -1,19 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../ModalShell.jsx";
+import { formatCopy, useManualCopy } from "./copy/index.jsx";
 
 /**
  * An annotated screenshot plate for the manual.
  *
  * The screenshot is the point: it shows the operator the exact field, chip or
  * row the copy is talking about. Numbered pins and translucent boxes tie the
- * image to the legend below it; the "Ukuran penuh" button opens the 2× capture
+ * image to the legend below it; the "Full size" button opens the 2× capture
  * in a native dialog so small labels stay readable on a phone without the
  * plate itself becoming a wall-sized image in the prose column.
+ *
+ * Geometry comes from `screenshots.js`; label, alt text, caption and pin legend
+ * come from the active language bundle under `plates.<shot id>`.
  *
  * Everything is measured in percentages, because the plate width changes with
  * the viewport while the crop's aspect ratio does not.
  */
 export function ScreenshotPlate({ shot }) {
+  const copy = useManualCopy();
+  const plateCopy = copy.plates[shot.id] || {};
   const [active, setActive] = useState(null);
   const [zoomed, setZoomed] = useState(false);
   const dialogRef = useRef(null);
@@ -65,21 +71,21 @@ export function ScreenshotPlate({ shot }) {
       <div className="manual-plate-bar">
         <span className="manual-plate-label">
           <span className="manual-plate-dot" aria-hidden="true" />
-          {shot.label}
+          {plateCopy.label}
         </span>
         <button
           type="button"
           className="manual-plate-zoom"
           onClick={openZoom}
-          aria-label={`Buka ${shot.label} dalam ukuran penuh`}
+          aria-label={formatCopy(copy.plate.zoomAria, { label: plateCopy.label })}
         >
           <Icon name="i-search" className="h-3 w-3" />
-          Ukuran penuh
+          {copy.plate.zoom}
         </button>
         {canPan ? (
           <span className="manual-plate-pan-hint" aria-hidden="true">
             <Icon name="i-chevron" className="h-2.5 w-2.5 rotate-180" />
-            Geser
+            {copy.plate.panHint}
             <Icon name="i-chevron" className="h-2.5 w-2.5" />
           </span>
         ) : null}
@@ -92,14 +98,14 @@ export function ScreenshotPlate({ shot }) {
             src={shot.src}
             width={shot.width}
             height={shot.height}
-            alt={shot.alt}
+            alt={plateCopy.alt}
             loading="lazy"
             decoding="async"
           />
           {shot.pins.map((pin, index) =>
             pin.box ? (
               <span
-                key={`box-${pin.label}`}
+                key={`box-${pin.id}`}
                 className="manual-highlight"
                 data-active={active === index ? "true" : undefined}
                 aria-hidden="true"
@@ -114,11 +120,11 @@ export function ScreenshotPlate({ shot }) {
           )}
           {shot.pins.map((pin, index) => (
             <button
-              key={pin.label}
+              key={pin.id}
               type="button"
               className="manual-pin"
               style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-              aria-label={`Tandai ${index + 1}: ${pin.label}`}
+              aria-label={formatCopy(copy.plate.pinAria, { n: index + 1, label: plateCopy.pins?.[pin.id]?.label })}
               aria-pressed={active === index}
               data-active={active === index ? "true" : undefined}
               onMouseEnter={() => highlightFrom(index)}
@@ -133,26 +139,29 @@ export function ScreenshotPlate({ shot }) {
         </div>
       </div>
 
-      <figcaption className="manual-plate-caption">{shot.caption}</figcaption>
+      <figcaption className="manual-plate-caption">{plateCopy.caption}</figcaption>
 
-      <ol className="manual-legend" aria-label={`Keterangan ${shot.label}`}>
-        {shot.pins.map((pin, index) => (
-          <li key={pin.label} data-active={active === index ? "true" : undefined}>
-            <span className="manual-legend-num" aria-hidden="true">
-              {index + 1}
-            </span>
-            <div>
-              <b>{pin.label}</b>
-              <p>{pin.text}</p>
-            </div>
-          </li>
-        ))}
+      <ol className="manual-legend" aria-label={formatCopy(copy.plate.legendAria, { label: plateCopy.label })}>
+        {shot.pins.map((pin, index) => {
+          const pinCopy = plateCopy.pins?.[pin.id] || {};
+          return (
+            <li key={pin.id} data-active={active === index ? "true" : undefined}>
+              <span className="manual-legend-num" aria-hidden="true">
+                {index + 1}
+              </span>
+              <div>
+                <b>{pinCopy.label}</b>
+                <p>{pinCopy.text}</p>
+              </div>
+            </li>
+          );
+        })}
       </ol>
 
       <dialog
         ref={dialogRef}
         className="manual-plate-dialog"
-        aria-label={`${shot.label} · ukuran penuh`}
+        aria-label={formatCopy(copy.plate.dialogAria, { label: plateCopy.label })}
         onClick={(event) => {
           if (event.target === event.currentTarget) closeZoom();
         }}
@@ -160,16 +169,16 @@ export function ScreenshotPlate({ shot }) {
         <div className="manual-plate-dialog-bar">
           <span className="manual-plate-label">
             <span className="manual-plate-dot" aria-hidden="true" />
-            {shot.label}
+            {plateCopy.label}
           </span>
           <button
             type="button"
             className="manual-plate-zoom"
             onClick={closeZoom}
-            aria-label="Tutup ukuran penuh"
+            aria-label={copy.plate.closeAria}
           >
             <Icon name="i-x" className="h-3.5 w-3.5" />
-            Tutup
+            {copy.plate.close}
           </button>
         </div>
         <div className="manual-plate-dialog-canvas">
@@ -177,12 +186,12 @@ export function ScreenshotPlate({ shot }) {
             src={shot.src}
             width={shot.width * 2}
             height={shot.height * 2}
-            alt={shot.alt}
+            alt={plateCopy.alt}
             decoding="sync"
           />
         </div>
         <p className="manual-plate-dialog-note">
-          {shot.caption} <span className="manual-plate-dialog-hint">Geser gambar kalau layarnya sempit.</span>
+          {plateCopy.caption} <span className="manual-plate-dialog-hint">{copy.plate.dialogHint}</span>
         </p>
       </dialog>
     </figure>

@@ -1,24 +1,26 @@
 import { Icon } from "../ModalShell.jsx";
-import { Badge, SpecRow } from "./blocks.jsx";
+import { Badge, RichText, SpecRow } from "./blocks.jsx";
+import { useManualCopy } from "./copy/index.jsx";
 
+/** Badge tones by stable tag id; the tag label itself comes from the copy bundle. */
 const TAG_TONE = {
-  WAJIB: "gold",
-  ITEM: "signal",
-  HARGA: "gold",
-  QTY: "info",
-  PARTIAL: "violet",
-  RISIKO: "danger",
-  FLOOR: "danger",
-  DISKON: "gold",
-  OTOMATIS: "info",
-  DOUBLING: "violet",
-  KONTROL: "signal",
-  MODAL: "warn",
-  TEKNIS: "line",
-  TAMPILAN: "muted",
-  PENGAMAN: "danger",
-  TURUNAN: "warn",
-  ARM: "signal"
+  required: "gold",
+  item: "signal",
+  price: "gold",
+  qty: "info",
+  partial: "violet",
+  risk: "danger",
+  floor: "danger",
+  discount: "gold",
+  automatic: "info",
+  doubling: "violet",
+  control: "signal",
+  capital: "warn",
+  technical: "line",
+  display: "muted",
+  guard: "danger",
+  derived: "warn",
+  arm: "signal"
 };
 
 const DIRECTION_ICON = {
@@ -28,81 +30,78 @@ const DIRECTION_ICON = {
   off: "i-minus"
 };
 
-/** Inline code in the spec copy: text between backticks becomes a code span. */
-function RichText({ text }) {
-  const parts = String(text).split(/(`[^`]+`)/g);
-  return parts.map((part, index) =>
-    part.startsWith("`") && part.endsWith("`") ? (
-      <code key={index}>{part.slice(1, -1)}</code>
-    ) : (
-      <span key={index}>{part}</span>
-    )
-  );
-}
-
 /**
  * One parameter, answered in the order an operator asks:
  * what is it, what changes when I move it, and why it is bounded or defaulted
  * this way. The rationale block is the point of the page; do not bury it.
+ *
+ * `param` carries only the skeleton (id, name, tags, directions, lab frame);
+ * every sentence is read from the active language bundle by the same id.
  */
 export function ParamCard({ param, tryLab, onNavigate }) {
+  const copy = useManualCopy();
+  const text = copy.params[param.id] || {};
+
   return (
     <SpecRow
       id={`param-${param.id}`}
       name={param.name}
-      meta={param.meta}
+      meta={text.meta}
       tags={param.tags.map((tag) => (
-        <Badge key={tag} tone={TAG_TONE[tag] || "line"}>{tag}</Badge>
+        <Badge key={tag} tone={TAG_TONE[tag] || "line"}>{copy.tags[tag] || tag}</Badge>
       ))}
     >
-      <p className="manual-param-summary">{param.summary}</p>
+      <p className="manual-param-summary"><RichText text={text.summary} /></p>
 
       {param.effects?.length ? (
         <div className="manual-effect-grid">
-          {param.effects.map((effect) => (
-            <div key={effect.label} className="manual-effect" data-direction={effect.direction || "none"}>
-              <span className="manual-effect-label">
-                <Icon name={DIRECTION_ICON[effect.direction] || "i-info"} className="h-3 w-3" />
-                {effect.label}
-              </span>
-              <p><RichText text={effect.text} /></p>
-            </div>
-          ))}
+          {param.effects.map((effect) => {
+            const effectCopy = text.effects?.[effect.key] || {};
+            return (
+              <div key={effect.key} className="manual-effect" data-direction={effect.direction || "none"}>
+                <span className="manual-effect-label">
+                  <Icon name={DIRECTION_ICON[effect.direction] || "i-info"} className="h-3 w-3" />
+                  {effectCopy.label}
+                </span>
+                <p><RichText text={effectCopy.text} /></p>
+              </div>
+            );
+          })}
         </div>
       ) : null}
 
-      {param.why?.length ? (
+      {text.why?.length ? (
         <div className="manual-why">
-          <p className="manual-why-title">{param.whyTitle || "Kenapa angka ini"}</p>
+          <p className="manual-why-title">{text.whyTitle || copy.paramDefaults.whyTitle}</p>
           <ul>
-            {param.why.map((reason, index) => (
+            {text.why.map((reason, index) => (
               <li key={index}><RichText text={reason} /></li>
             ))}
           </ul>
         </div>
       ) : null}
 
-      {param.example ? (
+      {text.example ? (
         <p className="manual-param-example">
-          <span className="label">Contoh</span> <RichText text={param.example} />
+          <span className="label">{copy.paramDefaults.example}</span> <RichText text={text.example} />
         </p>
       ) : null}
 
-      {param.saran ? (
+      {text.saran ? (
         <p className="manual-param-saran">
-          <span className="label">Saran</span> <RichText text={param.saran} />
+          <span className="label">{copy.paramDefaults.suggestion}</span> <RichText text={text.saran} />
         </p>
       ) : null}
 
       {param.link || param.lab ? (
         <div className="manual-param-actions">
-          {param.link && onNavigate ? (
+          {param.link && text.link && onNavigate ? (
             <button
               type="button"
               className="manual-param-link"
               onClick={() => onNavigate(param.link.page)}
             >
-              {param.link.label} <Icon name="i-chevron" className="h-2.5 w-2.5" />
+              {text.link} <Icon name="i-chevron" className="h-2.5 w-2.5" />
             </button>
           ) : null}
           {param.lab && tryLab ? (
@@ -111,7 +110,7 @@ export function ParamCard({ param, tryLab, onNavigate }) {
               className="btn btn-ghost btn-sm manual-param-lab"
               onClick={() => tryLab(param.lab)}
             >
-              Hitung di kalkulator
+              {copy.paramDefaults.labButton}
             </button>
           ) : null}
         </div>
