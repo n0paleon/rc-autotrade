@@ -7,7 +7,7 @@ import { FilterBar } from "./FilterBar.jsx";
 import { SortPicker } from "./SortControl.jsx";
 import { useCollapsed, useMediaQuery, useStoredChoice } from "../lib/hooks.js";
 import { useTableView } from "../lib/use-table-view.js";
-import { AUTO_PRICE_DEFAULT_DISCOUNT_PCT } from "../lib/auto-price.js";
+import { AUTO_PRICE_DEFAULT_DISCOUNT_PCT, autoLevelStale } from "../lib/auto-price.js";
 import { countTargetsByStatus, filterTargets } from "../lib/targets.js";
 import {
   FLEET_EXAMPLES,
@@ -177,6 +177,12 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
       : autoDiscount;
   const autoLevel = Number.isFinite(runtime.autoLevel) ? runtime.autoLevel : null;
   const autoPending = autoOn && Boolean(runtime.autoPending);
+  // The worker keeps the level fresh on the clock, but it can still only
+  // describe the last live frame. A quote the feed has not refreshed for a few
+  // minutes gets a marker instead of silently looking current.
+  const levelStale = autoOn && autoLevel !== null && autoLevelStale(runtime);
+  const quoteStale = runtime.stale === true || autoLevelStale(runtime);
+  const levelAgeAt = Number.isFinite(runtime.lastSeenAt) ? runtime.lastSeenAt : runtime.seenAt;
   // Optional market-floor guard. The worker echoes the policy and the tracked
   // level with every frame; `targetAtMarketFloor` is the same helper the status
   // filter and chip count use, so the badge cannot disagree with them.
@@ -307,8 +313,16 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
               </div>
             ) : null}
             {autoOn && autoLevel !== null ? (
-              <p className="mt-0.5 truncate font-mono text-[10px] uppercase tracking-[0.04em] text-faint">
+              <p
+                className={`mt-0.5 truncate font-mono text-[10px] uppercase tracking-[0.04em] ${levelStale ? "text-warn" : "text-faint"}`}
+                title={
+                  levelStale
+                    ? `No live market frame for this item since ${relTime(levelAgeAt)} — the level may be behind the market.`
+                    : undefined
+                }
+              >
                 LEVEL {trimPrice(autoLevel)}
+                {levelStale ? ` · ${relTime(levelAgeAt)}` : ""}
               </p>
             ) : null}
             {floor.min !== null ? (
@@ -375,12 +389,12 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
               {Number.isFinite(runtime.lastPrice) ? fixedPrice(runtime.lastPrice) : "—"}
             </strong>
             <span className="font-mono text-label text-faint">RLT</span>
-            {runtime.stale && Number.isFinite(runtime.seenAt) ? (
+            {quoteStale && Number.isFinite(runtime.seenAt) ? (
               <span
-                className="ml-auto font-mono text-micro uppercase tracking-[0.08em] text-faint"
-                title={`Cached snapshot from ${relTime(runtime.seenAt)} — waiting for a live market frame`}
+                className="ml-auto font-mono text-micro uppercase tracking-[0.08em] text-warn"
+                title={`Last live market frame ${relTime(runtime.seenAt)} — waiting for a new one before the quote and the level can move again`}
               >
-                cached
+                stale
               </span>
             ) : null}
           </div>
@@ -418,6 +432,14 @@ const TargetCard = memo(function TargetCard({ config, product, onEdit, onDelete,
                   ) : (
                     <b className="text-ink-dim">—</b>
                   )}
+                  {levelStale ? (
+                    <b
+                      className="ml-1 text-warn"
+                      title={`No live market frame for this item since ${relTime(levelAgeAt)} — the level may be behind the market.`}
+                    >
+                      · {relTime(levelAgeAt)}
+                    </b>
+                  ) : null}
                 </span>
               ) : null}
               {autoOn ? (

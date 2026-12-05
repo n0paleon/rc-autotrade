@@ -230,6 +230,174 @@ fn a_sparse_feed_still_moves_the_level() {
 }
 
 #[test]
+fn a_quiet_feed_never_leaves_a_move_stranded() {
+    let mut h = harness();
+    enable_auto(&mut h, 50.0, None);
+    feed(&mut h, 1_000_000, 90_000, 10);
+    feed(&mut h, 1_020_000, 90_000, 10);
+
+    // The book moves to 0.12 and then goes quiet. The frame that used to close
+    // the 0.12 bucket never arrives, which is exactly the freeze the clock now
+    // repairs: the level must not stay at 0.09 for the rest of the day.
+    feed(&mut h, 1_025_000, 120_000, 10);
+    let before = h.engine.runtime_snapshot(&h.store)[ITEM]["autoLevel"]
+        .as_f64()
+        .expect("level");
+    assert!((before - 0.09).abs() < 1e-6, "level is the old print yet");
+
+    // One tick folds the stranded print in; a second tick re-observes the price
+    // the bucket settled on, so no frame has to be invented for either.
+    h.now.store(1_100_000, Ordering::SeqCst);
+    let first = h.engine.tick_auto_price(&h.store, 1_100_000);
+    assert_eq!(first.len(), 1, "the quiet bucket is reported to the deck");
+    let level = h.engine.runtime_snapshot(&h.store)[ITEM]["autoLevel"]
+        .as_f64()
+        .expect("level");
+    assert!(
+        level > before + 0.005,
+        "the move must reach the level, got {level}"
+    );
+    assert!(first[0].auto_level > before);
+    assert!((first[0].effective_target_price - first[0].auto_level / 2.0).abs() < 1e-6);
+
+    h.now.store(1_120_000, Ordering::SeqCst);
+    let second = h.engine.tick_auto_price(&h.store, 1_120_000);
+    assert_eq!(second.len(), 1);
+    let level = h.engine.runtime_snapshot(&h.store)[ITEM]["autoLevel"]
+        .as_f64()
+        .expect("level");
+    assert!(
+        (level - 0.12).abs() < 0.001,
+        "a quiet feed settles on the last real print, got {level}"
+    );
+    assert_eq!(
+        h.engine.runtime_snapshot(&h.store)[ITEM]["autoLevelAt"],
+        1_095_000,
+        "the observation keeps its real age"
+    );
+}
+
+#[test]
+fn a_hydrated_level_is_not_trusted_once_it_is_too_old() {
+    let mut h = harness();
+    let config = enable_auto(&mut h, 50.0, None);
+    h.now.store(1_500_000, Ordering::SeqCst);
+    h.store
+        .save_market_snapshot(&crate::model::MarketSnapshot {
+            item_id: config.item_id.clone(),
+            last_price: Some(0.09),
+            last_stock: Some(10),
+            allowed_price_min: None,
+            allowed_price_max: None,
+            allowed_at: None,
+            item_type: Some("miner".into()),
+            auto_level: Some(0.09),
+            auto_level_at: Some(1_000_000),
+            seen_at: 1_000_000,
+        })
+        .expect("snapshot");
+    let restored = h.engine.hydrate_market(&h.store).expect("hydrate");
+    assert_eq!(restored, 1);
+    assert_eq!(
+        h.engine.runtime_snapshot(&h.store)[ITEM]["autoLevelAt"],
+        1_000_000,
+        "the restored level keeps its snapshot age"
+    );
+
+    // 500 s after the snapshot: the level may describe a market that has moved,
+    // so an accident under the old ceiling must not be bought with it.
+    let events = feed(&mut h, 1_500_000, 40_000, 10);
+    assert!(
+        submissions(&events).is_empty(),
+        "an untrusted level must not open a buy"
+    );
+
+    // A print above the ceiling folds the level in; from then on it may decide.
+    feed(&mut h, 1_515_000, 90_000, 10);
+    feed(&mut h, 1_530_000, 90_000, 10);
+    let events = feed(&mut h, 1_545_000, 40_000, 10);
+    assert_eq!(
+        submissions(&events).len(),
+        1,
+        "the observed level may buy the accident again"
+    );
+}
+
+#[test]
+fn a_recent_restart_does_not_hold_the_level() {
+    let mut h = harness();
+    let config = enable_auto(&mut h, 50.0, None);
+    h.now.store(1_400_000, Ordering::SeqCst);
+    h.store
+        .save_market_snapshot(&crate::model::MarketSnapshot {
+            item_id: config.item_id.clone(),
+            last_price: Some(0.09),
+            last_stock: Some(10),
+            allowed_price_min: None,
+            allowed_price_max: None,
+            allowed_at: None,
+            item_type: Some("miner".into()),
+            auto_level: Some(0.09),
+            auto_level_at: Some(1_390_000),
+            seen_at: 1_390_000,
+        })
+        .expect("snapshot");
+    let restored = h.engine.hydrate_market(&h.store).expect("hydrate");
+    assert_eq!(restored, 1);
+
+    // Only ten seconds later: the level still describes the book, so the first
+    // accident is bought instead of waiting for a confirming frame.
+    let events = feed(&mut h, 1_400_000, 40_000, 10);
+    assert_eq!(submissions(&events).len(), 1);
+}
+
+#[test]
+fn a_stale_hydrated_level_resumes_from_the_newest_close() {
+    let mut h = harness();
+    let config = enable_auto(&mut h, 50.0, None);
+    // The sampler's last stored close is the price the market had moved to, the
+    // one the snapshot level missed before it froze.
+    h.store
+        .record_price_samples(&[(&config.item_id, 1_400_000, 0.12, 0.12, 0.12, 0.12, 0.12)])
+        .expect("price sample");
+    h.store
+        .save_market_snapshot(&crate::model::MarketSnapshot {
+            item_id: config.item_id.clone(),
+            last_price: Some(0.09),
+            last_stock: Some(10),
+            allowed_price_min: None,
+            allowed_price_max: None,
+            allowed_at: None,
+            item_type: Some("miner".into()),
+            auto_level: Some(0.09),
+            auto_level_at: Some(1_000_000),
+            seen_at: 1_000_000,
+        })
+        .expect("snapshot");
+    h.now.store(1_500_000, Ordering::SeqCst);
+    let restored = h.engine.hydrate_market(&h.store).expect("hydrate");
+    assert_eq!(restored, 1);
+
+    let runtime = h.engine.runtime_snapshot(&h.store);
+    let level = runtime[ITEM]["autoLevel"].as_f64().expect("level");
+    assert!(
+        (level - 0.12).abs() < 1e-9,
+        "the newest close wins over the missed snapshot level, got {level}"
+    );
+    assert_eq!(
+        runtime[ITEM]["autoLevelAt"], 1_000_000,
+        "the restored level keeps the data age"
+    );
+
+    // It is still unobserved, so the first accident under its ceiling is held.
+    let events = feed(&mut h, 1_515_000, 50_000, 10);
+    assert!(
+        submissions(&events).is_empty(),
+        "a re-anchored level still needs one live observation"
+    );
+}
+
+#[test]
 fn switching_auto_off_restores_the_stored_ceiling() {
     let mut h = harness();
     enable_auto(&mut h, 50.0, None);

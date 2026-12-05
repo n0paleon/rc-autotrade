@@ -341,8 +341,15 @@ impl Engine {
         };
 
         let blocked = !settings.mode.plans();
+        // The ceiling is derived from the tracked level. A target restored from
+        // the market snapshot starts with a level this process has not observed
+        // yet, so the planner must not lean on it until the level has folded in
+        // a real print. `trusted` flips on the first bucket close, which is one
+        // observation away.
+        let mut plan_input = config.plan_input();
+        plan_input.auto_level_stale = !auto_price.trusted;
         let plan = plan_order(
-            config.plan_input(),
+            plan_input,
             best.unit_price,
             Some(market_level),
             effective_stock as f64,
@@ -356,7 +363,7 @@ impl Engine {
         // a frame that was really too expensive.
         let observed = if blocked {
             plan_order(
-                config.plan_input(),
+                plan_input,
                 best.unit_price,
                 Some(market_level),
                 effective_stock as f64,

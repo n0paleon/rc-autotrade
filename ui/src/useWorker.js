@@ -516,6 +516,16 @@ export function useWorker({ notify }) {
           });
           break;
         }
+        case "auto": {
+          // A level the clock folded in while this item was quiet. It is not a
+          // market frame, so `lastSeenAt` stays untouched: the quote is still
+          // as old as the last real frame, but the level no longer has to wait
+          // for that frame to arrive before the card can show it.
+          updateConfig(data.itemId, (runtime) =>
+            mergeMarketFloorRuntime(mergeAutoRuntime(runtime, data), data)
+          );
+          break;
+        }
         case "price": {
           // A sampled close: the worker saw no frame for this item this minute,
           // so the price did not move. The chart stays flat without pretending

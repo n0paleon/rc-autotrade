@@ -17,6 +17,14 @@ export const AUTO_PRICE_DISCOUNT_MIN = 0;
 export const AUTO_PRICE_DISCOUNT_MAX = 90;
 export const AUTO_PRICE_SEED_MIN = 5;
 
+/**
+ * A card flags its auto level as stale once the item's last live frame is
+ * older than this. The level itself is no longer frozen (the worker folds a
+ * quiet bucket in on the clock), but it can still only describe the last quote
+ * the feed delivered.
+ */
+export const AUTO_LEVEL_STALE_MS = 5 * 60_000;
+
 /** A finite number, or `null` for anything the form cannot use yet. */
 function toNumber(value) {
   if (value === null || value === undefined) return null;
@@ -148,4 +156,18 @@ export function mergeAutoRuntime(runtime, data) {
     else if (typeof data[key] === "number" && Number.isFinite(data[key])) next[key] = data[key];
   }
   return next;
+}
+
+/**
+ * True when an auto level rests on a quote old enough to warn about.
+ *
+ * The watched quote is `lastSeenAt` (the newest live frame). A hydrated
+ * runtime has no `lastSeenAt` yet but carries `seenAt` from its snapshot, so
+ * the fallback keeps the warning honest right after a restart.
+ */
+export function autoLevelStale(runtime, now = Date.now()) {
+  if (!runtime) return false;
+  const at = toNumber(runtime.lastSeenAt) ?? toNumber(runtime.seenAt);
+  if (at === null || at <= 0) return false;
+  return now - at > AUTO_LEVEL_STALE_MS;
 }

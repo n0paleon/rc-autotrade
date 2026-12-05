@@ -386,6 +386,17 @@ impl Engine {
                 .or_else(|| runtime.history.last().map(|point| point.p))
                 .or(runtime.last_price)
         };
+        // The same stale-level gate the frame path applies: a follow-up must not
+        // spend money against a level this process has not observed yet.
+        let auto_level_stale = {
+            let runtime = self.runtime_for(&config.item_id, config.desired_qty);
+            super::auto::auto_level_untrusted(
+                config,
+                runtime.auto.as_ref(),
+                runtime.auto_level_hydrated_at,
+                now,
+            )
+        };
         let plan = plan_order(
             crate::rules::PlanInput {
                 active: config.active,
@@ -403,6 +414,7 @@ impl Engine {
                 min_acceptable_qty: config.min_acceptable_qty,
                 allow_partial_order: config.allow_partial_order,
                 min_market_price: config.min_market_price,
+                auto_level_stale,
             },
             pending.unit_price,
             market_level,

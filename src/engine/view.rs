@@ -138,6 +138,19 @@ pub(super) fn runtime_json(
         "autoLevel".into(),
         json!(runtime.auto.as_ref().map(|tracker| tracker.level())),
     );
+    // When the level was last folded in. A hydrated level reports the snapshot's
+    // observation time until a live one replaces it, so the deck can show an
+    // honest age instead of a level that silently predates the process.
+    value.insert(
+        "autoLevelAt".into(),
+        json!(
+            runtime
+                .auto
+                .as_ref()
+                .and_then(|tracker| tracker.last_at())
+                .or(runtime.auto_level_hydrated_at)
+        ),
+    );
     value.insert(
         "autoPending".into(),
         json!(runtime.auto.as_ref().is_some_and(|t| t.is_pending())),

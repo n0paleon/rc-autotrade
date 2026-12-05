@@ -34,7 +34,9 @@ mod view;
 mod tests;
 
 pub use crate::clock::{Clock, wall_clock};
-pub use types::{EngineEvent, MarketTick, OrderIntent, PriceSample, PurchaseOutcome};
+pub use types::{
+    AutoLevelTick, EngineEvent, MarketTick, OrderIntent, PriceSample, PurchaseOutcome,
+};
 
 use result::PendingOrder;
 use runtime::{BufferedResult, Runtime};

@@ -161,6 +161,15 @@ pub const AUTO_PRICE_TAU_MS: i64 = 20_000;
 /// rate limit, no stock) or that the market really did move.
 pub const AUTO_PRICE_REGIME_MS: i64 = 60_000;
 
+/// How old a hydrated auto level may be and still be trusted for a new order.
+///
+/// The market snapshot restores the level a worker had at its last live frame.
+/// A restart a few minutes later resumes a level that still describes the book,
+/// but a snapshot from hours ago may belong to a market that has moved since.
+/// Past this window the engine holds new buys until the level has observed a
+/// live print again; a fresh-level restart is not blocked.
+pub const AUTO_PRICE_LEVEL_TRUST_MS: i64 = 5 * 60_000;
+
 /// Default discount below the tracked level when a target enables auto price.
 pub const AUTO_PRICE_DEFAULT_DISCOUNT_PCT: f64 = 40.0;
 
