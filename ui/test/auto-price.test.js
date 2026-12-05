@@ -3,12 +3,33 @@ import assert from "node:assert/strict";
 
 import {
   AUTO_PRICE_DEFAULT_DISCOUNT_PCT,
+  AUTO_LEVEL_STALE_MS,
+  autoLevelStale,
   autoPreviewTarget,
   autoPriceDefaults,
   mergeAutoRuntime,
   seedDiscountPct,
   validateAutoPriceFields
 } from "../src/lib/auto-price.js";
+
+test("autoLevelStale warns once the newest live frame is old", () => {
+  const now = 10_000_000;
+  const fresh = { lastSeenAt: now - 1_000 };
+  assert.equal(autoLevelStale(fresh, now), false);
+  // Exactly at the window is still fresh; one millisecond past it is not.
+  assert.equal(
+    autoLevelStale({ lastSeenAt: now - AUTO_LEVEL_STALE_MS }, now),
+    false
+  );
+  assert.equal(
+    autoLevelStale({ lastSeenAt: now - AUTO_LEVEL_STALE_MS - 1 }, now),
+    true
+  );
+  // A hydrated runtime has no lastSeenAt yet: the snapshot age answers instead.
+  assert.equal(autoLevelStale({ seenAt: now - AUTO_LEVEL_STALE_MS - 1 }, now), true);
+  assert.equal(autoLevelStale({}, now), false);
+  assert.equal(autoLevelStale(undefined, now), false);
+});
 
 test("seedDiscountPct measures the current target below the live level", () => {
   // A target already 25% under a 2 RLT level seeds a 25% discount.

@@ -58,6 +58,9 @@ impl Target {
             min_acceptable_qty: self.min_acceptable_qty,
             allow_partial_order: self.allow_partial_order,
             min_market_price: self.min_market_price,
+            // Runtime state, not config: the engine overwrites this on the
+            // frame it is deciding.
+            auto_level_stale: false,
         }
     }
 }

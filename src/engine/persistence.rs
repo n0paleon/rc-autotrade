@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::autoprice::LevelTracker;
 use crate::constants::{
-    MARKET_SNAPSHOT_THROTTLE_MS, PRICE_BUCKET_MS, PRICE_HISTORY_LIMIT,
+    AUTO_PRICE_LEVEL_TRUST_MS, MARKET_SNAPSHOT_THROTTLE_MS, PRICE_BUCKET_MS, PRICE_HISTORY_LIMIT,
     PRICE_POINT_WRITE_INTERVAL_MS,
 };
 use crate::depth::Fill;
@@ -54,7 +54,9 @@ impl Engine {
                     allowed_at: runtime.allowed_at,
                     item_type: runtime.item_type.clone(),
                     auto_level: auto.map(|tracker| tracker.level()),
-                    auto_level_at: auto.and_then(|tracker| tracker.last_at()),
+                    auto_level_at: auto
+                        .and_then(|tracker| tracker.last_at())
+                        .or(runtime.auto_level_hydrated_at),
                     seen_at: runtime.seen_at.unwrap_or(now),
                 }
             };
@@ -242,11 +244,36 @@ impl Engine {
             // that predates auto price simply has no level and bootstraps from
             // the newest stored close instead.
             if config.auto_price && runtime.auto.is_none() {
-                let seed = snapshot
+                let stored_level = snapshot
                     .auto_level
-                    .filter(|level| level.is_finite() && *level > 0.0)
-                    .or_else(|| runtime.history.last().map(|point| point.p));
+                    .filter(|level| level.is_finite() && *level > 0.0);
+                let newest_close = runtime
+                    .history
+                    .last()
+                    .map(|point| point.p)
+                    .filter(|price| price.is_finite() && *price > 0.0);
+                let level_at = snapshot
+                    .auto_level_at
+                    .filter(|at| *at > 0)
+                    .unwrap_or(snapshot.seen_at);
+                // A snapshot level older than the trust window may be the exact
+                // value that missed a move: the snapshot's last price (and the
+                // sampler's stored close built from it) already moved. Resume on
+                // that newest close instead of freezing the miss for another day.
+                // Both choices start unobserved, so no order may lean on either
+                // until a live print folds in.
+                let stale = now.saturating_sub(level_at) > AUTO_PRICE_LEVEL_TRUST_MS;
+                let seed = if stale {
+                    newest_close.or(stored_level)
+                } else {
+                    stored_level.or(newest_close)
+                };
                 runtime.auto = seed.and_then(LevelTracker::bootstrap);
+                // Keep the level's real age across the restart for the deck.
+                // The tracker itself starts unobserved on purpose: a snapshot
+                // level may predate the current book, so no new order may lean
+                // on it until a live observation has folded in.
+                runtime.auto_level_hydrated_at = seed.map(|_| level_at).filter(|at| *at > 0);
             }
 
             let runtime = self.runtime_for(&config.item_id, desired_qty);
@@ -291,7 +318,10 @@ impl Engine {
                     allowed_at: runtime.allowed_at,
                     item_type: runtime.item_type.clone(),
                     auto_level: runtime.auto.map(|tracker| tracker.level()),
-                    auto_level_at: runtime.auto.and_then(|tracker| tracker.last_at()),
+                    auto_level_at: runtime
+                        .auto
+                        .and_then(|tracker| tracker.last_at())
+                        .or(runtime.auto_level_hydrated_at),
                     seen_at,
                 })
             })

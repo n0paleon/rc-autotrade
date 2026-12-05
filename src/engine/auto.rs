@@ -17,11 +17,43 @@
 //! planner could not act on, or when the regime window proves a real crash.
 
 use crate::autoprice::{LevelTracker, auto_target};
-use crate::constants::{AUTO_PRICE_BUCKET_MS, AUTO_PRICE_SETTLE_DWELL_MS};
+use crate::constants::{
+    AUTO_PRICE_BUCKET_MS, AUTO_PRICE_LEVEL_TRUST_MS, AUTO_PRICE_SETTLE_DWELL_MS,
+};
 use crate::model::Target;
+use crate::rules::round_price;
+use crate::store::Store;
 
 use super::Engine;
 use super::minute::MinuteAgg;
+use super::types::AutoLevelTick;
+
+/// True when a target's auto level may not be used for a new order yet.
+///
+/// A tracker that has never folded in a live print is either restored from the
+/// market snapshot or was seeded from the newest stored close. The snapshot case
+/// carries its observation time; once that is older than
+/// [`AUTO_PRICE_LEVEL_TRUST_MS`] the level may no longer describe the book, and
+/// the planner holds the buy until a real print has folded in. A quick restart
+/// (or a seed taken from history a few seconds ago) stays trusted, so this gate
+/// never turns into a permanent stop for a healthy target.
+pub(super) fn auto_level_untrusted(
+    config: &Target,
+    tracker: Option<&LevelTracker>,
+    hydrated_at: Option<i64>,
+    now: i64,
+) -> bool {
+    if !config.auto_price {
+        return false;
+    }
+    let Some(tracker) = tracker else {
+        return false;
+    };
+    if tracker.is_observed() {
+        return false;
+    }
+    hydrated_at.is_some_and(|at| now.saturating_sub(at) > AUTO_PRICE_LEVEL_TRUST_MS)
+}
 
 /// What the frame path needs to know about auto price for this target.
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +63,8 @@ pub(super) struct AutoPriceFrame {
     pub(super) ceiling: f64,
     /// Tracked level after this frame's observation, when one exists.
     pub(super) level: Option<f64>,
+    /// True when [`auto_level_untrusted`] lets this level decide new buys.
+    pub(super) trusted: bool,
     /// True while a cheap observation is waiting out the regime window.
     pub(super) pending: bool,
 }
@@ -59,9 +93,11 @@ impl Engine {
             // next enable reseed from the newest close.
             runtime.auto = None;
             runtime.auto_bucket = None;
+            runtime.auto_level_hydrated_at = None;
             return AutoPriceFrame {
                 ceiling: base,
                 level: None,
+                trusted: true,
                 pending: false,
             };
         }
@@ -90,6 +126,7 @@ impl Engine {
                 return AutoPriceFrame {
                     ceiling: base,
                     level: None,
+                    trusted: true,
                     pending: false,
                 };
             }
@@ -138,14 +175,123 @@ impl Engine {
             runtime.auto = Some(tracker);
         }
 
-        let (level, pending) = match runtime.auto.as_ref() {
-            Some(tracker) => (Some(tracker.level()), tracker.is_pending()),
-            None => (None, false),
+        let (level, trusted, pending) = match runtime.auto.as_ref() {
+            Some(tracker) => (
+                Some(tracker.level()),
+                !auto_level_untrusted(config, Some(tracker), runtime.auto_level_hydrated_at, now),
+                tracker.is_pending(),
+            ),
+            None => (None, true, false),
         };
         AutoPriceFrame {
             ceiling,
             level,
+            trusted,
             pending,
         }
+    }
+
+    /// Rolls the auto-price bucket of every quiet target on the clock.
+    ///
+    /// The frame path only closes a [`MinuteAgg`] when the item's *next* frame
+    /// arrives. A change-driven feed never sends that frame while the book
+    /// stands still, so after a move the level used to freeze at the price
+    /// before it: the counter that would have folded the new price in was left
+    /// open forever, and the chart kept looking fresh because the minute sampler
+    /// writes the last frame's price anyway.
+    ///
+    /// Closing the bucket here does not invent an observation: the sample is the
+    /// bucket's own duration-weighted median of real prints, and the quiet-close
+    /// dwell guard keeps the bait protection. `healthy` mirrors the frame path,
+    /// so an engine that cannot act still cannot reprice a crash. The tick only
+    /// reports targets whose rounded level, ceiling or pending flag changed,
+    /// which keeps the socket quiet once a level has settled.
+    pub fn tick_auto_price(&mut self, store: &Store, now: i64) -> Vec<AutoLevelTick> {
+        let configs: Vec<Target> = store
+            .state
+            .configs
+            .iter()
+            .filter(|config| config.auto_price)
+            .cloned()
+            .collect();
+        if configs.is_empty() {
+            return Vec::new();
+        }
+        let mode_plans = store.state.settings.mode.plans();
+        let bucket = now.div_euclid(AUTO_PRICE_BUCKET_MS) * AUTO_PRICE_BUCKET_MS;
+        let mut ticks = Vec::new();
+
+        for config in configs {
+            let runtime = self.runtime_for(&config.item_id, config.desired_qty);
+            let Some(mut agg) = runtime.auto_bucket.take() else {
+                continue;
+            };
+            // Wait until the bucket has been over for the dwell guard's worth of
+            // silence. With a change-driven feed that silence *is* the proof that
+            // the bucket's last candidate held, which is what lets a print from
+            // the bucket's final seconds survive the close.
+            if agg.bucket + AUTO_PRICE_BUCKET_MS + AUTO_PRICE_SETTLE_DWELL_MS > now {
+                runtime.auto_bucket = Some(agg);
+                continue;
+            }
+            let healthy = mode_plans
+                && !runtime.inflight
+                && now >= runtime.blocked_until
+                && runtime.reconcile.is_none();
+            let Some(mut tracker) = runtime.auto else {
+                // Auto price was switched off between the frame and this tick.
+                runtime.auto_bucket = None;
+                continue;
+            };
+
+            let ceiling = auto_target(
+                tracker.level(),
+                config.auto_price_discount_pct,
+                config.auto_price_cap,
+            )
+            .unwrap_or(config.target_price);
+            let level_before = tracker.level();
+            let pending_before = tracker.is_pending();
+            let sample = agg.close_quiet(now);
+            // The bucket's start is the observation's real age, not `now`: a
+            // level rolled from hours-old prints must keep reading as old.
+            tracker.observe(agg.bucket, sample, ceiling, healthy);
+            let level = tracker.level();
+            let target = auto_target(level, config.auto_price_discount_pct, config.auto_price_cap)
+                .unwrap_or(config.target_price);
+            let pending = tracker.is_pending();
+            let level_at = tracker.last_at();
+            runtime.auto = Some(tracker);
+
+            // Start the next window at the price the closed one settled on. With
+            // no frames at all this keeps re-observing the last real print, so a
+            // move stranded in the open bucket is folded in within one more tick.
+            runtime.auto_bucket = Some(MinuteAgg::start_with(
+                bucket,
+                agg.settled,
+                bucket,
+                AUTO_PRICE_BUCKET_MS,
+                AUTO_PRICE_SETTLE_DWELL_MS,
+            ));
+
+            if round_price(level) != round_price(level_before)
+                || round_price(target) != round_price(ceiling)
+                || pending != pending_before
+            {
+                let floor = config.min_market_price.filter(|floor| *floor > 0.0);
+                ticks.push(AutoLevelTick {
+                    item_id: config.item_id.clone(),
+                    auto_level: level,
+                    effective_target_price: target,
+                    auto_pending: pending,
+                    auto_level_at: level_at,
+                    market_level: level,
+                    at_market_floor: floor.is_some_and(|floor| level <= floor),
+                    below_market_floor: floor.is_some_and(|floor| level < floor),
+                    at: now,
+                });
+            }
+        }
+        ticks
     }
 }

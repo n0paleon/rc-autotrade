@@ -59,6 +59,10 @@ pub(super) struct Runtime {
     /// separate from [`Self::minute`] on purpose: the auto target needs a
     /// 15-second observation while the chart needs a one-minute close.
     pub(super) auto_bucket: Option<MinuteAgg>,
+    /// Time the hydrated level was last observed before this process started.
+    /// Display only: the engine still requires a live observation before it
+    /// trusts the level for a new order.
+    pub(super) auto_level_hydrated_at: Option<i64>,
     pub(super) history: Vec<Point>,
     /// Robust close for the minute currently being built.
     pub(super) minute: Option<MinuteAgg>,
@@ -112,6 +116,7 @@ impl Runtime {
             allowed_at: None,
             auto: None,
             auto_bucket: None,
+            auto_level_hydrated_at: None,
             history: Vec::new(),
             minute: None,
             fill_history: Vec::new(),

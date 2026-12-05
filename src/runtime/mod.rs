@@ -15,8 +15,8 @@ use tokio::task::JoinHandle;
 
 use crate::clock::now_ms;
 use crate::constants::{
-    EVENT_FLUSH_INTERVAL_MS, ITEM_EVENT_FLUSH_INTERVAL_MS, PRICE_SAMPLE_INTERVAL_MS,
-    TICK_FLUSH_INTERVAL_MS, TICK_RETENTION_DAYS,
+    AUTO_PRICE_BUCKET_MS, EVENT_FLUSH_INTERVAL_MS, ITEM_EVENT_FLUSH_INTERVAL_MS,
+    PRICE_SAMPLE_INTERVAL_MS, TICK_FLUSH_INTERVAL_MS, TICK_RETENTION_DAYS,
 };
 use crate::engine::MarketTick;
 use crate::feed::FeedHandle;
@@ -44,7 +44,7 @@ pub use health::HEALTH_TICK_MS;
 pub use mock_seed::seed_mock_state;
 pub use session::refresh_session;
 
-use frames::{process_frame, sample_prices, spawn_market_coalescer};
+use frames::{process_frame, sample_prices, spawn_market_coalescer, tick_auto_price};
 use health::track_health;
 use mock_seed::mock_items;
 use session::tick_session;
@@ -58,6 +58,7 @@ pub struct Worker {
     feed_task: JoinHandle<()>,
     ticker: JoinHandle<()>,
     sampler: JoinHandle<()>,
+    auto_task: JoinHandle<()>,
     maintenance: JoinHandle<()>,
     stats_task: JoinHandle<()>,
     event_task: JoinHandle<()>,
@@ -221,6 +222,22 @@ impl Worker {
             loop {
                 interval.tick().await;
                 sample_prices(&sample_state);
+            }
+        });
+
+        // The same change-driven feed gives the auto-price tracker no bucket
+        // close while an item stands still, which used to freeze its level at
+        // the price before the last move. One tick per bucket closes what the
+        // frames left open; a quiet item is the only thing this task touches.
+        let auto_state = state.clone();
+        let auto_task = tokio::spawn(async move {
+            let mut interval =
+                tokio::time::interval(Duration::from_millis(AUTO_PRICE_BUCKET_MS as u64));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await; // the first tick is immediate
+            loop {
+                interval.tick().await;
+                tick_auto_price(&auto_state);
             }
         });
 
@@ -459,6 +476,7 @@ impl Worker {
             feed_task,
             ticker,
             sampler,
+            auto_task,
             maintenance,
             stats_task,
             event_task,
@@ -504,6 +522,7 @@ impl Worker {
         }
         self.ticker.abort();
         self.sampler.abort();
+        self.auto_task.abort();
         self.maintenance.abort();
         self.stats_task.abort();
         self.event_task.abort();

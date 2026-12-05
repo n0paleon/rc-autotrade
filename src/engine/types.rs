@@ -169,3 +169,33 @@ pub struct PriceSample {
     pub raw_low: f64,
     pub raw_high: f64,
 }
+
+/// One auto-price level the clock moved while the item itself was quiet.
+///
+/// The frame path only closes a 15 s observation bucket when the item's next
+/// frame arrives, so an item whose book stops moving would otherwise keep the
+/// level it had before its last move. The clock rolls that bucket instead; this
+/// tick carries the same fields a market frame does, so the deck can repaint the
+/// card without waiting for a frame that may be hours away.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoLevelTick {
+    pub item_id: String,
+    /// Tracked level after the quiet bucket was folded in.
+    pub auto_level: f64,
+    /// Ceiling the level now derives, i.e. what the next frame will decide
+    /// against.
+    pub effective_target_price: f64,
+    /// True while a cheap print waits out the reprice regime window.
+    pub auto_pending: bool,
+    /// Newest observation of the level (the quiet bucket's start), so the deck
+    /// can tell an observed level from a hydrated one.
+    pub auto_level_at: Option<i64>,
+    /// The level the market-floor guard compares for this target.
+    pub market_level: f64,
+    /// The level reached the operator's floor (`level <= floor`).
+    pub at_market_floor: bool,
+    /// The level is under the floor, so all new buys are stopped.
+    pub below_market_floor: bool,
+    pub at: i64,
+}

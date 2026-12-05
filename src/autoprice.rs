@@ -130,6 +130,15 @@ impl LevelTracker {
         self.last_at
     }
 
+    /// True once this tracker has folded in at least one real observation.
+    ///
+    /// A hydrated tracker (restored from the market snapshot) starts without one:
+    /// the engine treats that as "the level is not trustworthy for a new order
+    /// yet", because the snapshot may predate the current book.
+    pub fn is_observed(&self) -> bool {
+        self.last_at.is_some()
+    }
+
     /// True while a cheap print is waiting out the regime window.
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()

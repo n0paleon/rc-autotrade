@@ -112,6 +112,30 @@ pub(super) fn sample_prices(state: &Arc<AppState>) {
     }
 }
 
+/// One auto-price tick: close the 15 s buckets the feed has gone quiet on.
+///
+/// The frame path only rolls a bucket when the item's next frame arrives, and a
+/// change-driven feed never sends one while the book stands still. Rolling on
+/// the clock keeps the tracked level within one observation of the last real
+/// print instead of freezing it at the price before the last move.
+pub(super) fn tick_auto_price(state: &Arc<AppState>) {
+    let now = now_ms();
+    let ticks = {
+        let store = lock(&state.store);
+        let mut engine = lock(&state.engine);
+        engine.tick_auto_price(&store, now)
+    };
+    if ticks.is_empty() || !state.has_control_clients() {
+        return;
+    }
+    for tick in &ticks {
+        state.broadcast_serialized("auto", tick);
+    }
+    state.logger.debug_lazy("engine", || {
+        format!("published {} auto level tick(s)", ticks.len())
+    });
+}
+
 pub(super) fn dispatch(state: &Arc<AppState>, events: Vec<EngineEvent>) {
     for event in events {
         match event {

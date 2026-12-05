@@ -137,10 +137,30 @@ impl MinuteAgg {
     /// auto level at all, and a target whose frames arrive once per bucket would
     /// trade on its boot level forever.
     pub(crate) fn close(&mut self) -> f64 {
+        self.finish(self.bucket + self.bucket_ms)
+    }
+
+    /// Final close for a bucket the feed has gone quiet on.
+    ///
+    /// The frame path only rolls a bucket when the item's *next* frame arrives,
+    /// which never happens while its book stands still. This close is meant for
+    /// a caller that rolls on the clock instead: [`Self::close`] measures the
+    /// dwell against the bucket end, so a print that landed in its last seconds
+    /// would be thrown away even though the silence that followed proves it held.
+    /// `now` is that proof; the median itself still only weights time inside the
+    /// bucket, exactly like [`Self::close`].
+    pub(crate) fn close_quiet(&mut self, now: i64) -> f64 {
+        let end = self.bucket + self.bucket_ms;
+        self.finish(now.max(end))
+    }
+
+    /// Promotes a candidate that held for [`Self::dwell_ms`] before
+    /// `held_through`, then returns the bucket's duration-weighted median.
+    fn finish(&mut self, held_through: i64) -> f64 {
         let end = self.bucket + self.bucket_ms;
         if let Some((candidate, since)) = self.candidate {
             let since = since.clamp(self.bucket, end);
-            if end.saturating_sub(since) >= self.dwell_ms {
+            if held_through.saturating_sub(since) >= self.dwell_ms {
                 self.accrue(since);
                 self.settled = candidate;
                 self.low = self.low.min(candidate);

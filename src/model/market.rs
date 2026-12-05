@@ -20,7 +20,9 @@ pub struct MarketSnapshot {
     /// ceiling instead of falling back to the stored target for a minute.
     #[serde(default)]
     pub auto_level: Option<f64>,
-    /// When that level was last moved. Only used for debugging the boot path.
+    /// When that level was last observed. Restored for the deck's level age;
+    /// the engine itself still requires a live observation before it trusts a
+    /// hydrated level for a new order.
     #[serde(default)]
     pub auto_level_at: Option<i64>,
     pub seen_at: i64,

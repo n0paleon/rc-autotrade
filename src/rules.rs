@@ -56,6 +56,11 @@ pub struct PlanInput {
     /// Lowest tracked market level the target may still buy at. `None` disables
     /// the guard, which keeps a target that has never tuned it byte-identical.
     pub min_market_price: Option<f64>,
+    /// True while the auto ceiling leans on a level no live observation has
+    /// folded in yet (a hydrated snapshot, or a tracker seeded moments ago).
+    /// A buy would be decided against a level that may predate the current
+    /// book, so the planner holds it until the level has been observed.
+    pub auto_level_stale: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -143,6 +148,14 @@ pub fn plan_order(
     if unit_price > ceiling + 1e-9 {
         return Plan::skip("price-above-target");
     }
+    // The ceiling is inside the ask, but it was derived from a level this
+    // process has not observed yet. Hydration restores the last snapshot level
+    // without its price context, so the first frames after a restart can see a
+    // level that is older than the book. Waiting one observation is enough: the
+    // frame path folds this frame into the level before the next one is judged.
+    if input.auto_level_stale {
+        return Plan::skip("auto-level-stale");
+    }
 
     let desired = input.desired_qty.max(1);
     let (qty, doubled) = if available >= desired as f64 {
@@ -183,6 +196,7 @@ mod tests {
             min_acceptable_qty: 1,
             allow_partial_order: true,
             min_market_price: None,
+            auto_level_stale: false,
         }
     }
 
@@ -246,6 +260,21 @@ mod tests {
         let stopped = plan_order(args, 0.09, Some(0.0049), 10.0, false, None);
         assert_eq!(stopped.reason, Some("below-market-floor"));
         // No known level yet cannot be judged: the guard simply does not apply.
+        assert!(plan_order(args, 0.09, None, 10.0, false, None).is_buy());
+    }
+
+    #[test]
+    fn an_unobserved_auto_level_holds_the_buy_until_it_is_fed() {
+        let mut args = input();
+        args.auto_level_stale = true;
+        let held = plan_order(args, 0.09, None, 10.0, false, None);
+        assert_eq!(held.reason, Some("auto-level-stale"));
+        // The check only applies to a buy: an ask above the ceiling keeps the
+        // price as the reason, which is still the more useful line in the log.
+        let expensive = plan_order(args, 0.11, None, 10.0, false, None);
+        assert_eq!(expensive.reason, Some("price-above-target"));
+        // Once a live observation has folded in, the same frame buys.
+        args.auto_level_stale = false;
         assert!(plan_order(args, 0.09, None, 10.0, false, None).is_buy());
     }
 

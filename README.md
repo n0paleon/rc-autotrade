@@ -259,11 +259,29 @@ price is enabled.
   **15 s duration-weighted median** of the best ask, with a 5 s dwell guard.
   The gain is `1 - exp(-dt / tau)`, so one constant covers both a component
   that moves several times a second and a miner quoted once a minute.
+- The 15 s bucket is also closed **by the clock** (one tick per bucket), not
+  only by the item's next frame. The feed is change-driven, so an item whose
+  book stops moving sends no frame to close the bucket; without the tick the
+  level would freeze at the price before its last move while the minute sampler
+  kept the chart flat and looking current. The quiet close measures the dwell
+  against the silence instead of the bucket end, so a print from the bucket's
+  last seconds is not thrown away, and it still only folds in the median of
+  real prints. The resulting level is pushed to the deck as an `auto` event,
+  which is not a market frame and never moves `lastSeenAt`.
 - A settled print at or under the current ceiling is a buy signal, never a
   level observation: that is exactly the accident the target exists to catch
   (a listing at roughly half the market level). The level only follows a price
   below the ceiling after it survives `AUTO_PRICE_REGIME_MS` (60 s) while the
   engine is able to act, which is how a genuine crash reprices the target.
+- A level restored from the market snapshot is not trusted for a new order
+  while it is older than `AUTO_PRICE_LEVEL_TRUST_MS` (5 min) and this process
+  has not observed it yet: the snapshot may describe a market that has moved
+  since, and buying against it would pay a smaller discount than the operator
+  configured. The planner holds the buy (`auto-level-stale`) until one live
+  observation folds in, which is at most one bucket. A restart a few seconds
+  after shutdown keeps the level trusted. The runtime view exposes
+  `autoLevelAt` (the level's own observation time, hydrated value included) so
+  the deck can show an honest age.
 - The frame being decided is always compared against the ceiling computed
   **before** that frame's observation, so one tick can never both trigger a
   buy and reprice the ceiling that triggered it.
@@ -472,6 +490,7 @@ With `allowPartialOrder = false`, the stock 40 row would be skipped with `stock-
 | `paused` | Trading mode is `off` |
 | `inactive` | Target is disarmed |
 | `below-market-floor` | Tracked market level is under `minMarketPrice` |
+| `auto-level-stale` | Auto ceiling leans on a hydrated level this process has not observed yet (and the snapshot is older than 5 min) |
 | `invalid-price` | Market frame price is invalid or less than or equal to 0 |
 | `no-stock` | Order book is empty or stock is below 1 |
 | `price-above-target` | Cheapest price is above `targetPrice` by more than `1e-9` |
